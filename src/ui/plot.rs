@@ -938,12 +938,13 @@ impl NativePlot {
         }
         let pointer = response.interact_pointer_pos();
         if response.drag_started() {
-            if let Some(position) = pointer {
+            // drag_started 触发时指针通常已移动数像素；用按下时的位置识别原始边界。
+            if let Some(position) = ui.ctx().input(|input| input.pointer.press_origin()) {
                 let time = to_time(position.x);
                 let left_dist = (position.x - left).abs();
                 let right_dist = (position.x - right).abs();
                 // 边界拖动的判定：距离边界4像素以内，且距离该边界比另一边界更近
-                self.timeline_drag = Some(if left_dist <= 4.0 && left_dist < right_dist {
+                let drag_type = if left_dist <= 4.0 && left_dist < right_dist {
                     TimelineDrag::Start
                 } else if right_dist <= 4.0 && right_dist < left_dist {
                     TimelineDrag::End
@@ -951,15 +952,22 @@ impl NativePlot {
                     TimelineDrag::Move(time - self.range.0)
                 } else {
                     TimelineDrag::Create(time)
-                });
+                };
+                self.timeline_drag = Some(drag_type);
             }
         }
         if let (Some(drag), Some(position), true) = (self.timeline_drag, pointer, response.dragged()) {
             let time = to_time(position.x);
             self.follow = false;
             match drag {
-                TimelineDrag::Start => self.set_range(time.min(self.range.1 - MIN_SPAN), self.range.1),
-                TimelineDrag::End => self.set_range(self.range.0, time.max(self.range.0 + MIN_SPAN)),
+                TimelineDrag::Start => {
+                    let new_start = time.min(self.range.1 - MIN_SPAN);
+                    self.set_range(new_start, self.range.1);
+                },
+                TimelineDrag::End => {
+                    let new_end = time.max(self.range.0 + MIN_SPAN);
+                    self.set_range(self.range.0, new_end);
+                },
                 TimelineDrag::Move(offset) => {
                     let span = self.range.1 - self.range.0;
                     self.set_range(time - offset, time - offset + span);
