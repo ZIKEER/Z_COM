@@ -240,8 +240,13 @@ impl App {
         }
         app.refresh_devices();
         app.error = crate::update_apply::take_startup_error();
-        app.plot.template =
-            std::fs::read_to_string(app.directory.join("plot-template.txt")).unwrap_or_default();
+        app.plot.rules_path = app.directory.join("plot-rules.json");
+        let legacy = std::fs::read_to_string(app.directory.join("plot-template.txt")).unwrap_or_default();
+        app.plot.saved_rules = std::fs::read_to_string(&app.plot.rules_path)
+            .ok()
+            .and_then(|content| serde_json::from_str(&content).ok())
+            .unwrap_or_else(|| crate::ui::plot::legacy_rules(&legacy));
+        app.plot.template = crate::ui::plot::active_template(&app.plot.saved_rules);
         let _ = app.plot.compile(None);
         if let Some(root) = app.directory.parent() {
             app.plot.log_directory = root.join("logs");
@@ -2271,6 +2276,9 @@ impl eframe::App for App {
             self.directory.join("plot-template.txt"),
             &self.plot.template,
         );
+        if let Ok(content) = serde_json::to_string_pretty(&self.plot.saved_rules) {
+            let _ = std::fs::write(&self.plot.rules_path, content);
+        }
     }
 }
 

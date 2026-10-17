@@ -5,6 +5,7 @@
 use chrono::{NaiveDate, NaiveDateTime, Timelike};
 use eframe::egui::{self, Color32};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -30,6 +31,7 @@ pub(crate) const VIEWS: &[(&str, &str)] = &[
     ("plot", "曲线"),
     ("table", "表格"),
     ("both", "曲线+表格"),
+    ("rules", "规则配置"),
 ];
 
 /// 编译后的规则与半包缓冲；实时接收与日志导入各用一份
@@ -220,6 +222,20 @@ enum TimelineDrag {
     Create(f64),
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedRule {
+    pub enabled: bool,
+    pub pattern: String,
+}
+
+pub(crate) fn active_template(rules: &[SavedRule]) -> String {
+    rules.iter().filter(|rule| rule.enabled).map(|rule| rule.pattern.as_str()).collect::<Vec<_>>().join("\n")
+}
+
+pub(crate) fn legacy_rules(template: &str) -> Vec<SavedRule> {
+    template.lines().map(str::trim).filter(|line| !line.is_empty()).map(|pattern| SavedRule { enabled: true, pattern: pattern.to_owned() }).collect()
+}
+
 type CacheKey = (u64, bool, u64, u64);
 
 struct Visible {
@@ -235,6 +251,8 @@ type Stats = (f64, f64, f64, usize);
 pub(crate) struct NativePlot {
     pub open: bool,
     pub template: String,
+    pub(crate) saved_rules: Vec<SavedRule>,
+    pub(crate) rules_path: PathBuf,
     pub view: String,
     /// 日志所在目录，作为导入对话框的初始目录
     pub log_directory: PathBuf,
@@ -257,21 +275,26 @@ pub(crate) struct NativePlot {
     plot_width: f32,
     visible: Option<Visible>,
     summary: Option<(CacheKey, BTreeMap<String, Stats>)>,
-    rule_dialog: bool,
-    rule_draft: String,
+    rules_view_active: bool,
+    rule_draft: Vec<SavedRule>,
+    new_rule: String,
 }
 
 impl NativePlot {
     /// 调试预览：打开窗口并按当前规则填充一小时示例数据，便于截图检查布局
     pub fn preview(&mut self, rules: bool) {
         self.open = true;
-        self.rule_dialog = rules;
-        self.rule_draft = self.template.clone();
+        if rules { self.view = "rules".into(); }
         if self.parser.rules.is_empty() {
             self.template =
                 "t={温度:℃},v={电压:int:mV},i={电流:mA},r={寄存器:hex0x}\\r\\n".into();
             let _ = self.compile(None);
         }
+        self.rule_draft = if self.saved_rules.is_empty() {
+            legacy_rules(&self.template)
+        } else {
+            self.saved_rules.clone()
+        };
         let now = chrono::Local::now().naive_local();
         for step in 0..720 {
             let phase = step as f64 / 60.0;
@@ -460,11 +483,21 @@ impl NativePlot {
         }
         self.poll_import();
         self.apply_follow();
-        let show_plot = self.view != "table";
-        let show_table = self.view != "plot";
+        let show_plot = self.view == "plot" || self.view == "both";
+        let show_table = self.view == "table" || self.view == "both";
         self.toolbar_ui(ui, show_plot);
+        if self.view == "rules" {
+            if !self.rules_view_active {
+                self.rule_draft = self.saved_rules.clone();
+                self.new_rule.clear();
+                self.error.clear();
+            }
+            self.rules_view_active = true;
+            self.rule_dialog_ui(ui);
+            return;
+        }
+        self.rules_view_active = false;
         self.range_ui(ui);
-        self.rule_dialog_ui(ui.ctx());
         egui::TopBottomPanel::bottom("plot-timeline")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)))
             .show_separator_line(false)
@@ -487,14 +520,11 @@ impl NativePlot {
     }
 
     fn toolbar_ui(&mut self, ui: &mut egui::Ui, show_plot: bool) {
+        let previous_view = self.view.clone();
         ui.horizontal_wrapped(|ui| {
             super::app::mode_switch(ui, &mut self.view, VIEWS, true);
+            if self.view == "rules" { return; }
             ui.separator();
-            if ui.button("规则配置").clicked() {
-                self.rule_draft = self.template.clone();
-                self.error.clear();
-                self.rule_dialog = true;
-            }
             let importing = self.importing.is_some();
             if ui
                 .add_enabled(!importing, egui::Button::new(if importing { "导入中…" } else { "导入日志" }))
@@ -560,6 +590,41 @@ impl NativePlot {
                 );
             }
         });
+        if previous_view == "rules" && self.view != "rules" {
+            if let Err(error) = self.save_rule_draft(ui.ctx()) {
+                self.error = error;
+                self.view = previous_view;
+            }
+        }
+    }
+
+    fn save_rule_draft(&mut self, context: &egui::Context) -> Result<(), String> {
+        let mut rules: Vec<_> = self.rule_draft.iter()
+            .filter(|rule| !rule.pattern.trim().is_empty())
+            .cloned()
+            .collect();
+        rules.extend(legacy_rules(&self.new_rule));
+        if rules == self.saved_rules {
+            self.new_rule.clear();
+            self.error.clear();
+            return Ok(());
+        }
+        let template = active_template(&rules);
+        let parser = Parser::compile(&template)?;
+        let content = serde_json::to_string_pretty(&rules)
+            .map_err(|error| format!("保存规则失败：{error}"))?;
+        std::fs::write(&self.rules_path, content)
+            .map_err(|error| format!("保存规则失败：{error}"))?;
+        self.saved_rules = rules;
+        self.template = template;
+        self.parser = parser;
+        if let Some(path) = self.history.as_ref().map(|history| history.path.clone()) {
+            self.import(Some(path), context.clone());
+        }
+        self.rule_draft = self.saved_rules.clone();
+        self.new_rule.clear();
+        self.error.clear();
+        Ok(())
     }
 
     fn range_ui(&mut self, ui: &mut egui::Ui) {
@@ -646,68 +711,60 @@ impl NativePlot {
         });
     }
 
-    fn rule_dialog_ui(&mut self, context: &egui::Context) {
-        if !self.rule_dialog {
-            return;
-        }
-        let response = egui::Modal::new(egui::Id::new("plot-rules"))
-            .frame(
-                super::app::dialog_frame(true)
-                    .fill(Color32::WHITE)
-                    .corner_radius(6.0),
-            )
-            .show(context, |ui| {
-                ui.set_width(700.0_f32.min(context.screen_rect().width() - 48.0));
-                super::app::dialog_header(ui, "规则配置", &mut self.rule_dialog);
-                ui.label("每行一条规则，用 {字段名} 提取数值，曲线与表格共用这些规则。");
+    fn rule_dialog_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.heading("规则配置");
+                ui.label("每行一条历史规则；勾选后参与解析，关闭的规则继续保存在配置文件中。");
                 ui.label("类型可选 :int、:hex、:hex0x；单位写在最后，如 {温度:℃}、{电压:int:mV}。支持 \\r \\n 转义。");
                 ui.label(
                     egui::RichText::new("示例：temp={温度:℃},voltage={电压:int:mV}\\r\\n")
                         .monospace()
                         .color(Color32::from_rgb(0x7a, 0x3f, 0x00)),
                 );
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.rule_draft)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(12)
-                        .min_size(egui::vec2(0.0, 220.0))
-                        .font(egui::TextStyle::Monospace),
-                );
+                let table_width = ui.available_width();
+                let editor_width = (table_width - 120.0).max(200.0);
+                egui::ScrollArea::vertical().max_height((ui.available_height() * 0.55).max(150.0)).show(ui, |ui| {
+                    ui.set_min_width(table_width);
+                    ui.horizontal(|ui| {
+                        ui.add_sized([42.0, 20.0], egui::Label::new(egui::RichText::new("启用").strong()));
+                        ui.add_sized([editor_width, 20.0], egui::Label::new(egui::RichText::new("规则表达式").strong()));
+                        ui.strong("操作");
+                    });
+                    ui.separator();
+                    let mut remove = None;
+                    for (index, rule) in self.rule_draft.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([42.0, 24.0], egui::Checkbox::without_text(&mut rule.enabled));
+                            // TextEdit 使用实际分配宽度排版，内容超出时自动增高。
+                            ui.add(egui::TextEdit::multiline(&mut rule.pattern)
+                                .desired_width(editor_width).desired_rows(1)
+                                .font(egui::TextStyle::Monospace));
+                            if ui.button("删除").clicked() { remove = Some(index); }
+                        });
+                        ui.separator();
+                    }
+                    if let Some(index) = remove { self.rule_draft.remove(index); }
+                });
+                ui.add_space(8.0);
+                ui.strong("新增规则");
+                ui.add(egui::TextEdit::multiline(&mut self.new_rule)
+                    .desired_width(ui.available_width()).desired_rows(3)
+                    .hint_text("每行一条规则，例如 temp={温度:℃}\r\n")
+                    .font(egui::TextStyle::Monospace));
+                ui.horizontal(|ui| {
+                    if ui.button("＋ 添加到规则列表").clicked() {
+                        self.rule_draft.extend(legacy_rules(&self.new_rule));
+                        self.new_rule.clear();
+                    }
+                });
+                ui.label(egui::RichText::new("关闭的规则会保留，可随时重新勾选。支持 :int、:hex、:hex0x 和单位。").small().color(Color32::GRAY));
                 if !self.error.is_empty() {
                     ui.colored_label(Color32::DARK_RED, &self.error);
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("保存规则").color(Color32::WHITE),
-                            )
-                            .fill(Color32::from_rgb(22, 119, 255)),
-                        )
-                        .clicked()
-                    {
-                        let previous =
-                            std::mem::replace(&mut self.template, self.rule_draft.clone());
-                        match self.compile(Some(ui.ctx())) {
-                            Ok(()) => {
-                                self.error.clear();
-                                self.rule_dialog = false;
-                            }
-                            // 编译失败时不替换已生效的规则
-                            Err(error) => {
-                                self.template = previous;
-                                self.error = error;
-                            }
-                        }
-                    }
-                    if ui.button("取消").clicked() {
-                        self.rule_dialog = false;
-                    }
-                });
+                if self.rule_draft != self.saved_rules || !self.new_rule.trim().is_empty() {
+                    ui.colored_label(Color32::from_rgb(0xa0, 0x60, 0x00), "有未保存修改，切换页面时自动保存并应用");
+                }
             });
-        if response.should_close() {
-            self.rule_dialog = false;
-        }
     }
 
     /// 可见范围内的曲线，按像素列降采样（每列保留首尾与最小、最大值，峰值不丢失）
@@ -1315,6 +1372,19 @@ fn literal(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_rules_keep_disabled_history_out_of_active_parser() {
+        let rules = vec![
+            SavedRule { enabled: true, pattern: "a={温度}".into() },
+            SavedRule { enabled: false, pattern: "b={电压}".into() },
+        ];
+        let restored: Vec<SavedRule> = serde_json::from_str(&serde_json::to_string(&rules).unwrap()).unwrap();
+        assert_eq!(restored, rules);
+        assert_eq!(active_template(&restored), "a={温度}");
+        assert_eq!(Parser::compile(&active_template(&restored)).unwrap().rules.len(), 1);
+        assert_eq!(legacy_rules("a={温度}\nb={电压}").len(), 2);
+    }
 
     fn at(text: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.3f").unwrap()
