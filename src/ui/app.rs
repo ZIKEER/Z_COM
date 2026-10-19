@@ -2,9 +2,9 @@ use crate::{
     event_sink::EventSink,
     logger::Logger,
     models::{AppConfig, ConnectRequest, DeviceEntry, ExtendedSendConfig, ExtendedSendItem},
-    ui::tasks::{Task, TaskResult, Tasks},
     storage,
     transport::TransportManager,
+    ui::tasks::{Task, TaskResult, Tasks},
 };
 use eframe::egui::{self, Color32};
 use std::{
@@ -241,7 +241,8 @@ impl App {
         app.refresh_devices();
         app.error = crate::update_apply::take_startup_error();
         app.plot.rules_path = app.directory.join("plot-rules.json");
-        let legacy = std::fs::read_to_string(app.directory.join("plot-template.txt")).unwrap_or_default();
+        let legacy =
+            std::fs::read_to_string(app.directory.join("plot-template.txt")).unwrap_or_default();
         app.plot.saved_rules = std::fs::read_to_string(&app.plot.rules_path)
             .ok()
             .and_then(|content| serde_json::from_str(&content).ok())
@@ -252,6 +253,7 @@ impl App {
             app.plot.log_directory = root.join("logs");
         }
         app.plot.view = app.config.plot_view.clone();
+        app.plot.scales = app.config.plot_scales.clone();
         if cfg!(debug_assertions) {
             if let Some(preview) = std::env::args()
                 .find_map(|argument| argument.strip_prefix("--preview=").map(str::to_owned))
@@ -530,10 +532,14 @@ impl App {
         } else {
             full
         };
-        let second = egui::Rect::from_min_max(egui::pos2(full.left(), first.bottom() + 4.0), full.max);
+        let second =
+            egui::Rect::from_min_max(egui::pos2(full.left(), first.bottom() + 4.0), full.max);
         let left = egui::Rect::from_min_max(
             first.min,
-            egui::pos2((first.right() - ACTIONS_WIDTH - 8.0).max(first.left()), first.bottom()),
+            egui::pos2(
+                (first.right() - ACTIONS_WIDTH - 8.0).max(first.left()),
+                first.bottom(),
+            ),
         );
         let right = egui::Rect::from_min_max(
             egui::pos2(first.right() - ACTIONS_WIDTH, first.top()),
@@ -596,7 +602,12 @@ impl App {
         );
     }
 
-    fn connection_fields(&mut self, ui: &mut egui::Ui, idle: bool, vw: &dyn Fn(f32, f32, f32) -> f32) {
+    fn connection_fields(
+        &mut self,
+        ui: &mut egui::Ui,
+        idle: bool,
+        vw: &dyn Fn(f32, f32, f32) -> f32,
+    ) {
         let budget = ui.available_width();
         match self.config.transport_mode.as_str() {
             "socket" => self.socket_fields(ui, idle),
@@ -618,7 +629,11 @@ impl App {
         let open = self.config.preset_panel_visible;
         if icon_button_sized(
             ui,
-            if open { "chevron-right" } else { "chevron-left" },
+            if open {
+                "chevron-right"
+            } else {
+                "chevron-left"
+            },
             "扩展发送",
             false,
             open,
@@ -798,7 +813,8 @@ impl App {
             // 可输入的下拉框：输入框右侧附带展开按钮，对应原版 `.chip-combobox`
             let popup = ui.make_persistent_id("probe-chip-options");
             // TextEdit 返回的 response.rect 不含内边距，因此先占定宽区域，再据此放置输入框与展开按钮
-            let (field, _) = ui.allocate_exact_size(egui::vec2(chip_width, 30.0), egui::Sense::hover());
+            let (field, _) =
+                ui.allocate_exact_size(egui::vec2(chip_width, 30.0), egui::Sense::hover());
             let response = ui.put(
                 field,
                 egui::TextEdit::singleline(&mut self.config.probe_chip)
@@ -832,20 +848,26 @@ impl App {
                 egui::PopupCloseBehavior::CloseOnClick,
                 |ui| {
                     ui.set_min_width(chip_width);
-                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                        let mut options = self.config.probe_chip_history.clone();
-                        for target in &self.targets {
-                            if !options.contains(target) {
-                                options.push(target.clone());
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            let mut options = self.config.probe_chip_history.clone();
+                            for target in &self.targets {
+                                if !options.contains(target) {
+                                    options.push(target.clone());
+                                }
                             }
-                        }
-                        if options.is_empty() {
-                            ui.weak("暂无记录，请直接输入");
-                        }
-                        for chip in options {
-                            ui.selectable_value(&mut self.config.probe_chip, chip.clone(), chip);
-                        }
-                    });
+                            if options.is_empty() {
+                                ui.weak("暂无记录，请直接输入");
+                            }
+                            for chip in options {
+                                ui.selectable_value(
+                                    &mut self.config.probe_chip,
+                                    chip.clone(),
+                                    chip,
+                                );
+                            }
+                        });
                 },
             );
             ui.add_space(7.0);
@@ -866,9 +888,15 @@ impl App {
             return Some(format!("自动发送 · 下次 {}", format_interval(remaining)));
         }
         if !self.batch.is_empty() {
-            let next = self.batch.get(self.batch_index).map_or(0, |item| item.sort_order);
+            let next = self
+                .batch
+                .get(self.batch_index)
+                .map_or(0, |item| item.sort_order);
             let remaining = remaining_interval(self.batch_due);
-            return Some(format!("扩展发送 · 第 {next} 条 剩余 {}", format_interval(remaining)));
+            return Some(format!(
+                "扩展发送 · 第 {next} 条 剩余 {}",
+                format_interval(remaining)
+            ));
         }
         None
     }
@@ -911,7 +939,12 @@ impl App {
             // 倒计时紧跟连接信息显示在左侧，运行中始终可见
             if let Some(text) = self.countdown_text() {
                 ui.separator();
-                ui.label(egui::RichText::new(text).size(12.0).strong().color(palette::ACCENT));
+                ui.label(
+                    egui::RichText::new(text)
+                        .size(12.0)
+                        .strong()
+                        .color(palette::ACCENT),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(small(&format!("v{}", env!("CARGO_PKG_VERSION"))));
@@ -935,7 +968,10 @@ impl App {
             area.min,
             egui::pos2(area.right() - BUTTON_WIDTH - 5.0, area.bottom()),
         );
-        let button = egui::Rect::from_min_max(egui::pos2(area.right() - BUTTON_WIDTH, area.top()), area.max);
+        let button = egui::Rect::from_min_max(
+            egui::pos2(area.right() - BUTTON_WIDTH, area.top()),
+            area.max,
+        );
         ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
             ui.horizontal(|ui| {
                 ui.set_height(29.0);
@@ -947,7 +983,12 @@ impl App {
                 );
                 check(ui, &mut self.crlf, "添加 CRLF");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    interval_edit(ui, &mut self.config.auto_send_interval, [96.0, 25.0], "自动发送间隔");
+                    interval_edit(
+                        ui,
+                        &mut self.config.auto_send_interval,
+                        [96.0, 25.0],
+                        "自动发送间隔",
+                    );
                     ui.add_enabled_ui(self.connected, |ui| {
                         check(ui, &mut self.auto_send, "自动发送");
                     });
@@ -1011,11 +1052,17 @@ impl App {
                             .color(Color32::from_rgb(0x3f, 0x4b, 0x45)),
                     )
                     .fill(Color32::WHITE)
-                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xb8, 0xc2, 0xbc)))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgb(0xb8, 0xc2, 0xbc),
+                    ))
                     .corner_radius(3.0)
                     .min_size(egui::vec2(0.0, 24.0)),
                 );
-                if plot.on_hover_text("打开独立图表窗口（曲线 / 表格）").clicked() {
+                if plot
+                    .on_hover_text("打开独立图表窗口（曲线 / 表格）")
+                    .clicked()
+                {
                     self.plot.open = true;
                 }
             });
@@ -1076,7 +1123,11 @@ impl App {
         let data_column = (width
             - HEX_COLUMN
             - actions_column
-            - if wide { ORDER_COLUMN + DELAY_COLUMN } else { 0.0 })
+            - if wide {
+                ORDER_COLUMN + DELAY_COLUMN
+            } else {
+                0.0
+            })
         .max(40.0);
         if !tiny {
             let (header, _) = ui.allocate_exact_size(egui::vec2(width, 27.0), egui::Sense::hover());
@@ -1127,19 +1178,38 @@ impl App {
                             } else {
                                 item.comment.trim()
                             };
-                            let (row, _) = ui.allocate_exact_size(egui::vec2(width, 37.0), egui::Sense::hover());
+                            let (row, _) = ui
+                                .allocate_exact_size(egui::vec2(width, 37.0), egui::Sense::hover());
                             let button = egui::Button::new(egui::RichText::new(label))
                                 .fill(palette::BAR)
-                                .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(0xc6, 0xcd, 0xd1)))
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    Color32::from_rgb(0xc6, 0xcd, 0xd1),
+                                ))
                                 .truncate();
-                            if ui.put(row.shrink(3.0), button).on_hover_text(&item.data).clicked() {
+                            if ui
+                                .put(row.shrink(3.0), button)
+                                .on_hover_text(&item.data)
+                                .clicked()
+                            {
                                 send = Some(item.clone());
                             }
-                            ui.painter().hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0_f32, palette::ROW_LINE));
+                            ui.painter().hline(
+                                row.x_range(),
+                                row.bottom() - 0.5,
+                                egui::Stroke::new(1.0_f32, palette::ROW_LINE),
+                            );
                             return;
                         }
-                        let (row, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
-                        ui.painter().hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0_f32, palette::ROW_LINE));
+                        let (row, _) = ui.allocate_exact_size(
+                            egui::vec2(width, ROW_HEIGHT),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter().hline(
+                            row.x_range(),
+                            row.bottom() - 0.5,
+                            egui::Stroke::new(1.0_f32, palette::ROW_LINE),
+                        );
                         let mut x = row.left();
                         let mut column = |column_width: f32| {
                             let rect = egui::Rect::from_min_size(
@@ -1187,14 +1257,27 @@ impl App {
                         if wide {
                             let order = column(ORDER_COLUMN);
                             ui.put(
-                                egui::Rect::from_center_size(order.center(), egui::vec2(ORDER_COLUMN - 6.0, 24.0)),
+                                egui::Rect::from_center_size(
+                                    order.center(),
+                                    egui::vec2(ORDER_COLUMN - 6.0, 24.0),
+                                ),
                                 egui::DragValue::new(&mut item.sort_order).range(0..=9999),
                             )
                             .on_hover_text("发送序号，0 不参与发送");
                             let delay = column(DELAY_COLUMN);
                             ui.put(
-                                egui::Rect::from_center_size(delay.center(), egui::vec2(DELAY_COLUMN - 6.0, 24.0)),
-                                |ui: &mut egui::Ui| interval_edit(ui, &mut item.delay, [DELAY_COLUMN - 6.0, 24.0], "发送本条后的延时"),
+                                egui::Rect::from_center_size(
+                                    delay.center(),
+                                    egui::vec2(DELAY_COLUMN - 6.0, 24.0),
+                                ),
+                                |ui: &mut egui::Ui| {
+                                    interval_edit(
+                                        ui,
+                                        &mut item.delay,
+                                        [DELAY_COLUMN - 6.0, 24.0],
+                                        "发送本条后的延时",
+                                    )
+                                },
                             );
                         }
                         let actions = column(actions_column);
@@ -1204,9 +1287,14 @@ impl App {
                             item.comment.clone()
                         };
                         if narrow {
-                            let rect = egui::Rect::from_center_size(actions.center(), egui::vec2(48.0, 24.0));
+                            let rect = egui::Rect::from_center_size(
+                                actions.center(),
+                                egui::vec2(48.0, 24.0),
+                            );
                             if ui
-                                .put(rect, |ui: &mut egui::Ui| labeled_icon_button(ui, "send", "发送", rect.size()))
+                                .put(rect, |ui: &mut egui::Ui| {
+                                    labeled_icon_button(ui, "send", "发送", rect.size())
+                                })
                                 .on_hover_text(hint)
                                 .clicked()
                             {
@@ -1248,7 +1336,10 @@ impl App {
                 if self.extended.items.is_empty() {
                     ui.add_space(28.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("暂无扩展发送条目").color(Color32::from_rgb(0x7b, 0x85, 0x8d)));
+                        ui.label(
+                            egui::RichText::new("暂无扩展发送条目")
+                                .color(Color32::from_rgb(0x7b, 0x85, 0x8d)),
+                        );
                     });
                 }
             });
@@ -1278,7 +1369,8 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !tiny {
                             // 悬停显示说明；单击后固定显示，再次单击或点击其他位置关闭
-                            let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                            let (rect, response) = ui
+                                .allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
                             let color = if response.hovered() || self.extended_help {
                                 palette::ACCENT
                             } else {
@@ -1300,10 +1392,10 @@ impl App {
                                     });
                                 let outside = ui.input(|input| {
                                     input.pointer.any_pressed()
-                                        && input
-                                            .pointer
-                                            .interact_pos()
-                                            .is_some_and(|position| !area.response.rect.contains(position) && !rect.contains(position))
+                                        && input.pointer.interact_pos().is_some_and(|position| {
+                                            !area.response.rect.contains(position)
+                                                && !rect.contains(position)
+                                        })
                                 });
                                 if outside && !toggled {
                                     self.extended_help = false;
@@ -1317,7 +1409,16 @@ impl App {
                         } else {
                             ("stop", "停止")
                         };
-                        if command_button(ui, icon, label, palette::GREEN, palette::GREEN_BORDER, 27.0).clicked() {
+                        if command_button(
+                            ui,
+                            icon,
+                            label,
+                            palette::GREEN,
+                            palette::GREEN_BORDER,
+                            27.0,
+                        )
+                        .clicked()
+                        {
                             self.start_batch();
                         }
                     });
@@ -2127,18 +2228,22 @@ impl eframe::App for App {
                     ui.horizontal_centered(|ui| {
                         ui.set_min_height(21.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button_sized(ui, "minus", "关闭", true, false, 22.0).clicked() {
+                            if icon_button_sized(ui, "minus", "关闭", true, false, 22.0).clicked()
+                            {
                                 self.error.clear();
                             }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&self.error)
-                                            .color(Color32::from_rgb(0x84, 0x2b, 0x32)),
-                                    )
-                                    .truncate(),
-                                );
-                            });
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&self.error)
+                                                .color(Color32::from_rgb(0x84, 0x2b, 0x32)),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
                         });
                     });
                 });
@@ -2159,12 +2264,16 @@ impl eframe::App for App {
             .resizable(false)
             .exact_height(send_height)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(palette::WINDOW).inner_margin(egui::Margin {
-                left: 4,
-                right: 4,
-                top: 5,
-                bottom: 4,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette::WINDOW)
+                    .inner_margin(egui::Margin {
+                        left: 4,
+                        right: 4,
+                        top: 5,
+                        bottom: 4,
+                    }),
+            )
             .show(ctx, |ui| {
                 let content = ui.max_rect();
                 let splitter = egui::Rect::from_min_max(
@@ -2189,12 +2298,16 @@ impl eframe::App for App {
                 .resizable(false)
                 .exact_width(extended_width)
                 .show_separator_line(false)
-                .frame(egui::Frame::new().fill(palette::WINDOW).inner_margin(egui::Margin {
-                    left: 5,
-                    right: 4,
-                    top: 4,
-                    bottom: 0,
-                }))
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette::WINDOW)
+                        .inner_margin(egui::Margin {
+                            left: 5,
+                            right: 4,
+                            top: 4,
+                            bottom: 0,
+                        }),
+                )
                 .show(ctx, |ui| {
                     let content = ui.max_rect();
                     let splitter = egui::Rect::from_min_max(
@@ -2202,8 +2315,9 @@ impl eframe::App for App {
                         egui::pos2(content.left(), content.bottom()),
                     );
                     if let Some(pointer) = splitter_ui(ui, splitter, "extended-splitter", true) {
-                        self.config.extended_panel_ratio =
-                            ((content.right() + 4.0 - pointer.x) / screen.width().max(1.0)).clamp(0.05, 0.7);
+                        self.config.extended_panel_ratio = ((content.right() + 4.0 - pointer.x)
+                            / screen.width().max(1.0))
+                        .clamp(0.05, 0.7);
                     }
                     pane_frame().show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
@@ -2212,12 +2326,16 @@ impl eframe::App for App {
                 });
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(palette::WINDOW).inner_margin(egui::Margin {
-                left: 4,
-                right: if sidebar { 0 } else { 4 },
-                top: 4,
-                bottom: 0,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(palette::WINDOW)
+                    .inner_margin(egui::Margin {
+                        left: 4,
+                        right: if sidebar { 0 } else { 4 },
+                        top: 4,
+                        bottom: 0,
+                    }),
+            )
             .show(ctx, |ui| {
                 pane_frame().show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
@@ -2242,6 +2360,9 @@ impl eframe::App for App {
             self.plot.open = plot_open;
             if self.config.plot_view != self.plot.view {
                 self.config.plot_view = self.plot.view.clone();
+            }
+            if self.config.plot_scales != self.plot.scales {
+                self.config.plot_scales = self.plot.scales.clone();
             }
         }
         if before.0 != self.config || before.1 != self.extended {
@@ -2480,8 +2601,7 @@ fn select_box(
     ui.scope(|ui| {
         ui.spacing_mut().interact_size.y = 30.0;
         ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::WHITE;
-        ui.visuals_mut().widgets.inactive.bg_stroke =
-            egui::Stroke::new(1.0_f32, palette::BAR_LINE);
+        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, palette::BAR_LINE);
         // ComboBox::width 只是最小宽度，选中文本按可用宽度截断；
         // 因此放进扣除左右内边距后的定宽子区域，使总宽度恰好为 `width`
         let padding = ui.spacing().button_padding.x;
@@ -2510,23 +2630,48 @@ fn bold(text: &str) -> egui::RichText {
 }
 
 /// 普通底色、图标加文字的按钮（发送）
-fn labeled_icon_button(ui: &mut egui::Ui, icon: &str, label: &str, size: egui::Vec2) -> egui::Response {
+fn labeled_icon_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    size: egui::Vec2,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let enabled = ui.is_enabled();
     let hovered = response.hovered() && enabled;
     let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, if hovered { palette::HOVER } else { palette::BAR });
+    painter.rect_filled(
+        rect,
+        2.0,
+        if hovered {
+            palette::HOVER
+        } else {
+            palette::BAR
+        },
+    );
     painter.rect_stroke(
         rect,
         2.0,
-        egui::Stroke::new(1.0_f32, if hovered { palette::ACCENT } else { palette::BUTTON_BORDER }),
+        egui::Stroke::new(
+            1.0_f32,
+            if hovered {
+                palette::ACCENT
+            } else {
+                palette::BUTTON_BORDER
+            },
+        ),
         egui::StrokeKind::Inside,
     );
     let color = palette::TEXT;
     let galley = painter.layout_no_wrap(label.to_owned(), egui::FontId::proportional(13.0), color);
     let total = 16.0 + 6.0 + galley.size().x;
     let left = rect.center().x - total / 2.0;
-    paint_icon(painter, egui::pos2(left + 8.0, rect.center().y), icon, color);
+    paint_icon(
+        painter,
+        egui::pos2(left + 8.0, rect.center().y),
+        icon,
+        color,
+    );
     painter.galley(
         egui::pos2(left + 22.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -2536,7 +2681,12 @@ fn labeled_icon_button(ui: &mut egui::Ui, icon: &str, label: &str, size: egui::V
 }
 
 /// 5px 分隔条（原版 `.extended-splitter` / `.send-splitter`），拖动时返回指针位置
-fn splitter_ui(ui: &mut egui::Ui, rect: egui::Rect, id: &str, vertical: bool) -> Option<egui::Pos2> {
+fn splitter_ui(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: &str,
+    vertical: bool,
+) -> Option<egui::Pos2> {
     let response = ui.interact(rect, ui.id().with(id), egui::Sense::drag());
     let highlight = response.hovered() || response.dragged();
     ui.painter().rect_filled(

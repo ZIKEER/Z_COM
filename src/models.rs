@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,6 +43,8 @@ pub struct AppConfig {
     pub window_height: u32,
     /// 曲线窗口显示方式：plot / table / both
     pub plot_view: String,
+    /// 各字段仅用于曲线绘制的显示倍率，原始数据不变。
+    pub plot_scales: BTreeMap<String, f64>,
 }
 
 impl Default for AppConfig {
@@ -78,7 +81,8 @@ impl Default for AppConfig {
             selected_probe: String::new(),
             window_width: 1080,
             window_height: 760,
-            plot_view: "plot".into(),
+            plot_view: "both".into(),
+            plot_scales: BTreeMap::new(),
         }
     }
 }

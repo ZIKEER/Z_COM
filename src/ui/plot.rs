@@ -28,8 +28,6 @@ struct Field {
 
 /// 图表窗口的显示方式，持久化在配置中
 pub(crate) const VIEWS: &[(&str, &str)] = &[
-    ("plot", "曲线"),
-    ("table", "表格"),
     ("both", "曲线+表格"),
     ("rules", "规则配置"),
 ];
@@ -48,7 +46,11 @@ impl Parser {
         let placeholder = Regex::new(r"\{([^{}:]+)(?::([^{}:]*))?(?::([^{}]*))?\}").unwrap();
         let mut rules = Vec::new();
         let mut ordered: Vec<Field> = Vec::new();
-        for template in template.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        for template in template
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        {
             let mut pattern = String::new();
             let mut cursor = 0;
             let mut fields = Vec::new();
@@ -63,9 +65,10 @@ impl Parser {
                 let third = capture.get(3).map(|value| value.as_str().trim());
                 // 第二段是类型时第三段为单位；否则第二段本身就是单位（`{温度:℃}`）
                 let (kind, unit) = match (second, third) {
-                    ("" | "number" | "int" | "hex" | "hex0x", unit) => {
-                        (if second.is_empty() { "number" } else { second }, unit.unwrap_or(""))
-                    }
+                    ("" | "number" | "int" | "hex" | "hex0x", unit) => (
+                        if second.is_empty() { "number" } else { second },
+                        unit.unwrap_or(""),
+                    ),
                     (unit, None) => ("number", unit),
                     (other, Some(_)) => {
                         return Err(format!(
@@ -198,7 +201,9 @@ impl Dataset {
 
     fn ingest(&mut self, parser: &mut Parser, bytes: &[u8], time: f64) {
         let mut values = Vec::new();
-        let records = parser.feed(bytes, |field, value| values.push((field.name.clone(), value)));
+        let records = parser.feed(bytes, |field, value| {
+            values.push((field.name.clone(), value))
+        });
         for (name, value) in values {
             self.push(&name, time, value);
         }
@@ -229,23 +234,80 @@ pub(crate) struct SavedRule {
 }
 
 pub(crate) fn active_template(rules: &[SavedRule]) -> String {
-    rules.iter().filter(|rule| rule.enabled).map(|rule| rule.pattern.as_str()).collect::<Vec<_>>().join("\n")
+    rules
+        .iter()
+        .filter(|rule| rule.enabled)
+        .map(|rule| rule.pattern.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(crate) fn legacy_rules(template: &str) -> Vec<SavedRule> {
-    template.lines().map(str::trim).filter(|line| !line.is_empty()).map(|pattern| SavedRule { enabled: true, pattern: pattern.to_owned() }).collect()
+    template
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|pattern| SavedRule {
+            enabled: true,
+            pattern: pattern.to_owned(),
+        })
+        .collect()
 }
 
 type CacheKey = (u64, bool, u64, u64);
 
 struct Visible {
     key: (CacheKey, usize),
-    lines: Vec<(String, Vec<[f64; 2]>)>,
-    y: Option<(f64, f64)>,
+    lines: Vec<(String, Vec<(Vec<[f64; 2]>, bool)>)>,
 }
 
 /// 字段在所选范围内的统计：最新值、最小值、最大值、点数
 type Stats = (f64, f64, f64, usize);
+
+fn nearest_at(points: &[[f64; 2]], time: f64) -> Option<[f64; 2]> {
+    let index = points.partition_point(|point| point[0] < time);
+    [
+        index.checked_sub(1).and_then(|i| points.get(i)),
+        points.get(index),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by(|a, b| (a[0] - time).abs().total_cmp(&(b[0] - time).abs()))
+    .copied()
+}
+
+/// 超过常见采样间隔三倍（至少 5 秒）的两点之间表示数据断档。
+fn gap_threshold(points: &[[f64; 2]]) -> f64 {
+    let mut intervals: Vec<f64> = points.windows(2).map(|pair| pair[1][0] - pair[0][0])
+        .filter(|span| *span > 0.0 && span.is_finite()).take(1024).collect();
+    // 点数不足以估算采样周期时，以一分钟作为断档阈值。
+    if intervals.len() < 2 { return 60.0; }
+    intervals.sort_by(f64::total_cmp);
+    (intervals[(intervals.len() - 1) / 4] * 3.0).max(5.0)
+}
+
+fn reading_at(points: &[[f64; 2]], time: f64) -> Option<[f64; 2]> {
+    let nearest = nearest_at(points, time)?;
+    let threshold = gap_threshold(points);
+    ((nearest[0] - time).abs() <= threshold).then_some(nearest)
+}
+
+fn line_segments(points: &[[f64; 2]], threshold: f64) -> Vec<(Vec<[f64; 2]>, bool)> {
+    let mut segments = Vec::new();
+    let Some(&first) = points.first() else { return segments; };
+    let mut solid = vec![first];
+    for pair in points.windows(2) {
+        if pair[1][0] - pair[0][0] > threshold {
+            segments.push((std::mem::take(&mut solid), false));
+            segments.push((vec![pair[0], pair[1]], true));
+            solid.push(pair[1]);
+        } else {
+            solid.push(pair[1]);
+        }
+    }
+    segments.push((solid, false));
+    segments
+}
 
 #[derive(Default)]
 pub(crate) struct NativePlot {
@@ -254,6 +316,11 @@ pub(crate) struct NativePlot {
     pub(crate) saved_rules: Vec<SavedRule>,
     pub(crate) rules_path: PathBuf,
     pub view: String,
+    /// 收起右侧表格以扩大曲线区域，不持久化
+    table_hidden: bool,
+    pub(crate) scales: BTreeMap<String, f64>,
+    cursor_time: Option<f64>,
+    cursor_y: Option<f64>,
     /// 日志所在目录，作为导入对话框的初始目录
     pub log_directory: PathBuf,
     parser: Parser,
@@ -284,10 +351,11 @@ impl NativePlot {
     /// 调试预览：打开窗口并按当前规则填充一小时示例数据，便于截图检查布局
     pub fn preview(&mut self, rules: bool) {
         self.open = true;
-        if rules { self.view = "rules".into(); }
+        if rules {
+            self.view = "rules".into();
+        }
         if self.parser.rules.is_empty() {
-            self.template =
-                "t={温度:℃},v={电压:int:mV},i={电流:mA},r={寄存器:hex0x}\\r\\n".into();
+            self.template = "t={温度:℃},v={电压:int:mV},i={电流:mA},r={寄存器:hex0x}\\r\\n".into();
             let _ = self.compile(None);
         }
         self.rule_draft = if self.saved_rules.is_empty() {
@@ -322,7 +390,8 @@ impl NativePlot {
             self.live.clear(Some(date));
             self.parser.buffer.clear();
         }
-        self.live.ingest(&mut self.parser, bytes, seconds_of_day(at));
+        self.live
+            .ingest(&mut self.parser, bytes, seconds_of_day(at));
     }
 
     /// 编译 `template`；失败时保留已生效的规则。已导入日志时按新规则重新解析
@@ -338,7 +407,9 @@ impl NativePlot {
     }
 
     fn active(&self) -> &Dataset {
-        self.history.as_ref().map_or(&self.live, |history| &history.data)
+        self.history
+            .as_ref()
+            .map_or(&self.live, |history| &history.data)
     }
 
     fn cache_key(&self) -> CacheKey {
@@ -358,6 +429,14 @@ impl NativePlot {
         self.field(name).map_or("", |field| field.unit.as_str())
     }
 
+    fn scale(&self, name: &str) -> f64 {
+        self.scales
+            .get(name)
+            .copied()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(1.0)
+    }
+
     fn color(&self, name: &str) -> Color32 {
         let index = self
             .parser
@@ -366,7 +445,12 @@ impl NativePlot {
             .position(|field| field.name == name)
             .unwrap_or_else(|| {
                 self.parser.fields.len()
-                    + self.active().series.keys().position(|key| key == name).unwrap_or(0)
+                    + self
+                        .active()
+                        .series
+                        .keys()
+                        .position(|key| key == name)
+                        .unwrap_or(0)
             });
         series_color(index)
     }
@@ -474,7 +558,7 @@ impl NativePlot {
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         if !VIEWS.iter().any(|(key, _)| *key == self.view) {
-            self.view = "plot".into();
+            self.view = "both".into();
         }
         if !self.initialized {
             self.initialized = true;
@@ -483,9 +567,7 @@ impl NativePlot {
         }
         self.poll_import();
         self.apply_follow();
-        let show_plot = self.view == "plot" || self.view == "both";
-        let show_table = self.view == "table" || self.view == "both";
-        self.toolbar_ui(ui, show_plot);
+        self.toolbar_ui(ui);
         if self.view == "rules" {
             if !self.rules_view_active {
                 self.rule_draft = self.saved_rules.clone();
@@ -498,6 +580,9 @@ impl NativePlot {
         }
         self.rules_view_active = false;
         self.range_ui(ui);
+        if self.cursor_time.is_none() {
+            self.cursor_time = Some(self.range.1);
+        }
         egui::TopBottomPanel::bottom("plot-timeline")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 4)))
             .show_separator_line(false)
@@ -505,29 +590,34 @@ impl NativePlot {
                 self.timeline_ui(ui);
                 self.status_ui(ui);
             });
-        if show_plot && show_table {
+        if !self.table_hidden {
             egui::SidePanel::right("plot-table")
                 .resizable(true)
                 .default_width(300.0)
-                .width_range(200.0..=(ui.available_width() * 0.7).max(200.0))
+                .width_range(300.0..=(ui.available_width() * 0.7).max(300.0))
                 .show_inside(ui, |ui| self.table_ui(ui));
         }
-        if show_plot {
-            self.plot_ui(ui);
-        } else {
-            self.table_ui(ui);
-        }
+        self.plot_ui(ui);
     }
 
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, show_plot: bool) {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
         let previous_view = self.view.clone();
         ui.horizontal_wrapped(|ui| {
             super::app::mode_switch(ui, &mut self.view, VIEWS, true);
-            if self.view == "rules" { return; }
+            if self.view == "rules" {
+                return;
+            }
             ui.separator();
             let importing = self.importing.is_some();
             if ui
-                .add_enabled(!importing, egui::Button::new(if importing { "导入中…" } else { "导入日志" }))
+                .add_enabled(
+                    !importing,
+                    egui::Button::new(if importing {
+                        "导入中…"
+                    } else {
+                        "导入日志"
+                    }),
+                )
                 .on_hover_text("选择一个 log_日期.txt，按当前规则解析接收数据并绘制当天曲线")
                 .clicked()
             {
@@ -574,21 +664,29 @@ impl NativePlot {
                     self.parser.buffer.clear();
                 }
             }
-            if show_plot {
-                ui.separator();
-                ui.label("Y 最小");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.y_min)
-                        .desired_width(64.0)
-                        .hint_text("自动"),
-                );
-                ui.label("Y 最大");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.y_max)
-                        .desired_width(64.0)
-                        .hint_text("自动"),
-                );
-            }
+            ui.separator();
+            self.scale_menu(ui);
+            ui.label("Y 最小");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.y_min)
+                    .desired_width(64.0)
+                    .hint_text("自动"),
+            );
+            ui.label("Y 最大");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.y_max)
+                    .desired_width(64.0)
+                    .hint_text("自动"),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(if self.table_hidden { "‹ 展开表格" } else { "› 收起表格" })
+                    .on_hover_text("收起表格以扩大曲线区域，再次点击可恢复")
+                    .clicked()
+                {
+                    self.table_hidden = !self.table_hidden;
+                }
+            });
         });
         if previous_view == "rules" && self.view != "rules" {
             if let Err(error) = self.save_rule_draft(ui.ctx()) {
@@ -598,8 +696,41 @@ impl NativePlot {
         }
     }
 
+    fn scale_menu(&mut self, ui: &mut egui::Ui) {
+        let names: Vec<_> = self
+            .parser
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
+        ui.menu_button("曲线倍率 ▾", |ui| {
+            ui.label("仅改变绘图高度；表格与读数保留原始值");
+            for name in &names {
+                ui.horizontal(|ui| {
+                    ui.label(name);
+                    let mut scale = self.scale(name);
+                    ui.label("×");
+                    ui.add(
+                        egui::DragValue::new(&mut scale)
+                            .range(0.000001..=1_000_000.0)
+                            .speed(0.01)
+                            .max_decimals(6),
+                    )
+                    .on_hover_text("可直接输入自定义倍率；只影响曲线位置");
+                    if scale == 1.0 {
+                        self.scales.remove(name);
+                    } else {
+                        self.scales.insert(name.clone(), scale);
+                    }
+                });
+            }
+        });
+    }
+
     fn save_rule_draft(&mut self, context: &egui::Context) -> Result<(), String> {
-        let mut rules: Vec<_> = self.rule_draft.iter()
+        let mut rules: Vec<_> = self
+            .rule_draft
+            .iter()
             .filter(|rule| !rule.pattern.trim().is_empty())
             .cloned()
             .collect();
@@ -651,9 +782,7 @@ impl NativePlot {
                         self.set_range(start, end);
                         self.notice.clear();
                     }
-                    _ => {
-                        self.notice = "时间格式为 HH:MM[:SS]，结束时间需晚于开始时间".into()
-                    }
+                    _ => self.notice = "时间格式为 HH:MM[:SS]，结束时间需晚于开始时间".into(),
                 }
             }
             ui.separator();
@@ -695,7 +824,9 @@ impl NativePlot {
                 "{} 个字段 · {} 个数据点{}",
                 self.parser.fields.len(),
                 points,
-                data.date.map(|date| format!(" · {date}")).unwrap_or_default()
+                data.date
+                    .map(|date| format!(" · {date}"))
+                    .unwrap_or_default()
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(if self.history.is_some() {
@@ -771,9 +902,12 @@ impl NativePlot {
     fn visible_lines(&mut self) -> &Visible {
         let columns = (self.plot_width.max(200.0) as usize).min(4000);
         let key = (self.cache_key(), columns);
-        if !self.visible.as_ref().is_some_and(|visible| visible.key == key) {
+        if !self
+            .visible
+            .as_ref()
+            .is_some_and(|visible| visible.key == key)
+        {
             let (start, end) = self.range;
-            let mut y: Option<(f64, f64)> = None;
             let mut lines = Vec::new();
             for (name, points) in &self.active().series {
                 // 多取范围外的一个点，使曲线延伸到边界
@@ -781,22 +915,26 @@ impl NativePlot {
                     .partition_point(|point| point[0] < start)
                     .saturating_sub(1);
                 let upper = (points.partition_point(|point| point[0] <= end) + 1).min(points.len());
-                let reduced = downsample(&points[lower..upper], start, end, columns);
-                for point in reduced.iter().filter(|point| point[0] >= start && point[0] <= end) {
-                    y = Some(y.map_or((point[1], point[1]), |(low, high)| {
-                        (low.min(point[1]), high.max(point[1]))
-                    }));
+                let threshold = gap_threshold(points);
+                let mut reduced = Vec::new();
+                for (segment, dashed) in line_segments(&points[lower..upper], threshold) {
+                    let samples = if dashed { segment } else { downsample(&segment, start, end, columns) };
+                    reduced.push((samples, dashed));
                 }
                 lines.push((name.clone(), reduced));
             }
-            self.visible = Some(Visible { key, lines, y });
+            self.visible = Some(Visible { key, lines });
         }
         self.visible.as_ref().unwrap()
     }
 
     fn summary(&mut self) -> &BTreeMap<String, Stats> {
         let key = self.cache_key();
-        if !self.summary.as_ref().is_some_and(|(cached, _)| *cached == key) {
+        if !self
+            .summary
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == key)
+        {
             let (start, end) = self.range;
             let mut rows = BTreeMap::new();
             for (name, points) in &self.active().series {
@@ -836,13 +974,49 @@ impl NativePlot {
                 } else {
                     format!("{name} ({unit})")
                 };
+                let scale = self.scale(name);
+                let label = if scale == 1.0 {
+                    label
+                } else {
+                    format!("{label} ×{scale}")
+                };
                 (name.clone(), (self.color(name), label))
             })
             .collect();
         let empty = self.active().series.is_empty();
         let hint = self.empty_hint();
+        let scales = self.scales.clone();
         let visible = self.visible_lines();
-        let (low, high) = manual_y.or(visible.y).unwrap_or((0.0, 1.0));
+        let scaled_lines: Vec<_> = visible
+            .lines
+            .iter()
+            .map(|(name, segments)| {
+                let scale = scales
+                    .get(name)
+                    .copied()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(1.0);
+                (
+                    name.clone(),
+                    segments.iter().map(|(points, dashed)| {
+                        (points.iter().map(|point| [point[0], point[1] * scale]).collect::<Vec<_>>(), *dashed)
+                    }).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let auto_y = scaled_lines
+            .iter()
+            .flat_map(|(_, segments)| {
+                segments.iter().flat_map(|(points, _)| points.iter())
+                    .filter(|point| point[0] >= start && point[0] <= end && point[1].is_finite())
+                    .map(|point| point[1])
+            })
+            .fold(None::<(f64, f64)>, |range, value| {
+                Some(range.map_or((value, value), |(low, high)| {
+                    (low.min(value), high.max(value))
+                }))
+            });
+        let (low, high) = manual_y.or(auto_y).unwrap_or((0.0, 1.0));
         let padding = if manual_y.is_some() {
             0.0
         } else if high > low {
@@ -854,10 +1028,10 @@ impl NativePlot {
             egui_plot::PlotBounds::from_min_max([start, low - padding], [end, high + padding]);
         // 横轴完全由时间范围控制，纵轴每帧按可见数据自动适配
         let response = egui_plot::Plot::new("data_plot")
-            .legend(egui_plot::Legend::default())
+            .legend(egui_plot::Legend::default().position(egui_plot::Corner::RightBottom))
             .show_grid([true, true])
             .allow_zoom([true, false])
-            .allow_drag([true, false])
+            .allow_drag(false)
             .allow_scroll([true, false])
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false)
@@ -865,32 +1039,121 @@ impl NativePlot {
             .x_axis_formatter(|mark, range| {
                 format_clock(mark.value, range.end() - range.start() < 10.0)
             })
-            .label_formatter(|name, point| {
-                if name.is_empty() {
-                    format_clock(point.x, true)
-                } else {
-                    format!(
-                        "{name}\n{}\n{}",
-                        format_clock(point.x, true),
-                        trim_number(point.y)
-                    )
-                }
-            })
+            .show_x(false)
+            .show_y(false)
             .show(ui, |plot| {
                 plot.set_plot_bounds(bounds);
-                for (name, points) in &visible.lines {
+                for (name, segments) in &scaled_lines {
                     let (color, label) = styles[name].clone();
-                    plot.line(egui_plot::Line::new(label, points.clone()).color(color));
+                    for (points, dashed) in segments {
+                        let line = egui_plot::Line::new(label.clone(), points.clone())
+                            .color(color).allow_hover(false);
+                        plot.line(if *dashed { line.style(egui_plot::LineStyle::dashed_dense()) } else { line });
+                    }
                 }
             });
         self.plot_width = response.response.rect.width();
-        // 曲线上的拖动、缩放回写到时间范围，并关闭跟随
+        // set_plot_bounds 每帧从 self.range 重建边界；直接将水平拖动写回范围。
+        if response.response.dragged_by(egui::PointerButton::Primary) {
+            let width = response.transform.frame().width().max(1.0) as f64;
+            let shift = -response.response.drag_delta().x as f64 * (end - start) / width;
+            if shift != 0.0 {
+                self.follow = false;
+                self.set_range(start + shift, end + shift);
+                ui.ctx().request_repaint();
+            }
+        }
+        // 曲线上的缩放回写到时间范围，并关闭跟随
         let after = response.transform.bounds();
         let (new_start, new_end) = (after.min()[0], after.max()[0]);
         let tolerance = (end - start) * 1e-6;
-        if (new_start - start).abs() > tolerance || (new_end - end).abs() > tolerance {
+        if !response.response.dragged()
+            && ((new_start - start).abs() > tolerance || (new_end - end).abs() > tolerance)
+        {
             self.follow = false;
             self.set_range(new_start, new_end);
+        }
+        if let Some(pointer) = response
+            .response
+            .hover_pos()
+            .filter(|p| response.transform.frame().contains(*p))
+        {
+            let coordinate = response.transform.value_from_position(pointer);
+            let time = coordinate.x.clamp(0.0, DAY);
+            self.cursor_y = Some(coordinate.y);
+            if self.cursor_time != Some(time) {
+                self.cursor_time = Some(time);
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(time) = self.cursor_time {
+            let marker_x = response.transform.position_from_point_x(time.clamp(start, end));
+            let painter = ui.painter().with_clip_rect(*response.transform.frame());
+            painter.vline(marker_x, response.transform.frame().y_range(), egui::Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xd4)));
+            if let Some(y) = self.cursor_y {
+                let marker_y = response.transform.position_from_point_y(y);
+                if response.transform.frame().y_range().contains(marker_y) {
+                    painter.hline(response.transform.frame().x_range(), marker_y, egui::Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xd4)));
+                }
+            }
+        }
+        if let Some(pointer) = response.response.hover_pos()
+            .filter(|pointer| response.transform.frame().contains(*pointer))
+        {
+            let time = response.transform.value_from_position(pointer).x.clamp(start, end);
+            let values: Vec<_> = self
+                .active()
+                .series
+                .iter()
+                .map(|(name, points)| {
+                    (name.clone(), self.unit(name).to_owned(), self.color(name), reading_at(points, time))
+                })
+                .collect();
+            let plot_rect = *response.transform.frame();
+            let overlay_width = (plot_rect.width() - 16.0).min(270.0).max(0.0);
+            let overlay_height = (22.0 * (values.len() + 1) as f32 + 8.0).min(plot_rect.height() - 8.0);
+            let origin = egui::pos2(
+                (pointer.x + 14.0).min(plot_rect.right() - overlay_width - 4.0).max(plot_rect.left() + 4.0),
+                (pointer.y + 14.0).min(plot_rect.bottom() - overlay_height - 4.0).max(plot_rect.top() + 4.0),
+            );
+            let overlay = egui::Rect::from_min_size(origin, egui::vec2(overlay_width, overlay_height));
+            let painter = ui.painter_at(plot_rect);
+            painter.rect_filled(
+                overlay,
+                3.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+            );
+            painter.rect_stroke(
+                overlay,
+                3.0,
+                egui::Stroke::new(1.0, Color32::LIGHT_GRAY),
+                egui::StrokeKind::Inside,
+            );
+            let painter = painter.with_clip_rect(overlay.shrink(2.0));
+            painter.text(
+                overlay.left_top() + egui::vec2(8.0, 7.0),
+                egui::Align2::LEFT_TOP,
+                format_clock(time, true),
+                egui::FontId::proportional(13.0),
+                Color32::BLACK,
+            );
+            for (index, (name, unit, color, point)) in values.iter().enumerate() {
+                let suffix = if unit.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {unit}")
+                };
+                painter.text(
+                    overlay.left_top() + egui::vec2(8.0, 29.0 + index as f32 * 22.0),
+                    egui::Align2::LEFT_TOP,
+                    point.map_or_else(
+                        || format!("{name}: —"),
+                        |point| format!("{name}: {}{suffix} ({})", trim_number(point[1]), format_clock(point[0], true)),
+                    ),
+                    egui::FontId::proportional(12.0),
+                    *color,
+                );
+            }
         }
         if empty {
             ui.painter().text(
@@ -919,7 +1182,8 @@ impl NativePlot {
             egui::vec2(ui.available_width(), 46.0),
             egui::Sense::click_and_drag(),
         );
-        let bar = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - 14.0));
+        let bar =
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - 14.0));
         let to_x = |time: f64| bar.left() + (time / DAY) as f32 * bar.width();
         let to_time = |x: f32| (((x - bar.left()) / bar.width()) as f64 * DAY).clamp(0.0, DAY);
         let muted = Color32::from_rgb(0x66, 0x70, 0x78);
@@ -945,7 +1209,11 @@ impl NativePlot {
         }
         for hour in (0..=24).step_by(3) {
             let x = to_x(hour as f64 * 3600.0);
-            painter.vline(x, bar.y_range(), egui::Stroke::new(1.0, Color32::from_rgb(0xe0, 0xe4, 0xe7)));
+            painter.vline(
+                x,
+                bar.y_range(),
+                egui::Stroke::new(1.0, Color32::from_rgb(0xe0, 0xe4, 0xe7)),
+            );
             let align = match hour {
                 0 => egui::Align2::LEFT_TOP,
                 24 => egui::Align2::RIGHT_TOP,
@@ -968,7 +1236,10 @@ impl NativePlot {
         );
         for x in [left, right] {
             painter.rect_filled(
-                egui::Rect::from_center_size(egui::pos2(x, bar.center().y), egui::vec2(4.0, bar.height())),
+                egui::Rect::from_center_size(
+                    egui::pos2(x, bar.center().y),
+                    egui::vec2(4.0, bar.height()),
+                ),
                 1.0,
                 accent,
             );
@@ -1013,25 +1284,28 @@ impl NativePlot {
                 self.timeline_drag = Some(drag_type);
             }
         }
-        if let (Some(drag), Some(position), true) = (self.timeline_drag, pointer, response.dragged()) {
+        if let (Some(drag), Some(position), true) =
+            (self.timeline_drag, pointer, response.dragged())
+        {
             let time = to_time(position.x);
             self.follow = false;
             match drag {
                 TimelineDrag::Start => {
                     let new_start = time.min(self.range.1 - MIN_SPAN);
                     self.set_range(new_start, self.range.1);
-                },
+                }
                 TimelineDrag::End => {
                     let new_end = time.max(self.range.0 + MIN_SPAN);
                     self.set_range(self.range.0, new_end);
-                },
+                }
                 TimelineDrag::Move(offset) => {
                     let span = self.range.1 - self.range.0;
                     self.set_range(time - offset, time - offset + span);
                 }
-                TimelineDrag::Create(anchor) => {
-                    self.set_range(anchor.min(time), anchor.max(time).max(anchor.min(time) + MIN_SPAN))
-                }
+                TimelineDrag::Create(anchor) => self.set_range(
+                    anchor.min(time),
+                    anchor.max(time).max(anchor.min(time) + MIN_SPAN),
+                ),
             }
         }
         if response.drag_stopped() {
@@ -1054,7 +1328,12 @@ impl NativePlot {
     }
 
     fn table_ui(&mut self, ui: &mut egui::Ui) {
-        let mut names: Vec<String> = self.parser.fields.iter().map(|field| field.name.clone()).collect();
+        let mut names: Vec<String> = self
+            .parser
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
         let extra: Vec<String> = self
             .active()
             .series
@@ -1067,7 +1346,12 @@ impl NativePlot {
             .iter()
             .map(|name| {
                 let hex = self.field(name).is_some_and(|field| field.hex);
-                (name.clone(), self.unit(name).to_owned(), hex, self.color(name))
+                (
+                    name.clone(),
+                    self.unit(name).to_owned(),
+                    hex,
+                    self.color(name),
+                )
             })
             .collect();
         let hint = self.empty_hint();
@@ -1085,28 +1369,57 @@ impl NativePlot {
                     return;
                 }
                 let width = ui.available_width();
-                let compact = width < 320.0;
-                // 列宽：色块 | 字段 | 最新值 | 最小 | 最大（窄时隐藏最小/最大）
-                let column = if compact { 0.0 } else { (width * 0.2).clamp(60.0, 120.0) };
-                let name_width = (width * 0.32).clamp(70.0, 220.0);
-                let value_right = 18.0 + name_width + (width - 18.0 - name_width - column * 2.0).max(60.0) - 8.0;
+                // Keep all three statistics visible in the side panel.
+                let column = (width * 0.2).clamp(48.0, 95.0);
+                let name_width = (width * 0.25).clamp(65.0, 180.0);
+                let value_right =
+                    18.0 + name_width + (width - 18.0 - name_width - column * 2.0).max(60.0) - 8.0;
                 let row = |ui: &mut egui::Ui, height: f32, fill: Option<Color32>| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
                     if let Some(fill) = fill {
                         ui.painter().rect_filled(rect, 0.0, fill);
                     }
-                    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, line));
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 0.5,
+                        egui::Stroke::new(1.0, line),
+                    );
                     rect
                 };
                 let at = |rect: egui::Rect, x: f32| egui::pos2(rect.left() + x, rect.center().y);
                 let header = row(ui, 27.0, Some(Color32::from_rgb(0xf0, 0xf0, 0xf0)));
                 let font = egui::FontId::proportional(12.0);
                 let painter = ui.painter();
-                painter.text(at(header, 18.0), egui::Align2::LEFT_CENTER, "字段", font.clone(), text);
-                painter.text(at(header, value_right), egui::Align2::RIGHT_CENTER, "最新值", font.clone(), text);
-                if !compact {
-                    painter.text(at(header, value_right + column), egui::Align2::RIGHT_CENTER, "最小", font.clone(), text);
-                    painter.text(at(header, value_right + column * 2.0), egui::Align2::RIGHT_CENTER, "最大", font, text);
+                painter.text(
+                    at(header, 18.0),
+                    egui::Align2::LEFT_CENTER,
+                    "字段",
+                    font.clone(),
+                    text,
+                );
+                painter.text(
+                    at(header, value_right),
+                    egui::Align2::RIGHT_CENTER,
+                    "最新值",
+                    font.clone(),
+                    text,
+                );
+                {
+                    painter.text(
+                        at(header, value_right + column),
+                        egui::Align2::RIGHT_CENTER,
+                        "最小",
+                        font.clone(),
+                        text,
+                    );
+                    painter.text(
+                        at(header, value_right + column * 2.0),
+                        egui::Align2::RIGHT_CENTER,
+                        "最大",
+                        font,
+                        text,
+                    );
                 }
                 for (name, unit, hex, color) in rows {
                     let rect = row(ui, 30.0, None);
@@ -1116,14 +1429,20 @@ impl NativePlot {
                         2.0,
                         color,
                     );
-                    let galley = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(13.0), text);
+                    let galley = painter.layout_no_wrap(
+                        name.clone(),
+                        egui::FontId::proportional(13.0),
+                        text,
+                    );
                     let clip = egui::Rect::from_min_size(
                         egui::pos2(rect.left() + 18.0, rect.top()),
                         egui::vec2(name_width - 6.0, rect.height()),
                     );
-                    painter
-                        .with_clip_rect(clip)
-                        .galley(egui::pos2(clip.left(), rect.center().y - galley.size().y / 2.0), galley, text);
+                    painter.with_clip_rect(clip).galley(
+                        egui::pos2(clip.left(), rect.center().y - galley.size().y / 2.0),
+                        galley,
+                        text,
+                    );
                     match stats.get(&name) {
                         Some(&(last, low, high, count)) => {
                             painter.text(
@@ -1133,7 +1452,7 @@ impl NativePlot {
                                 egui::FontId::monospace(14.0),
                                 text,
                             );
-                            if !compact {
+                            {
                                 for (offset, value) in [(1.0, low), (2.0, high)] {
                                     painter.text(
                                         at(rect, value_right + column * offset),
@@ -1144,8 +1463,12 @@ impl NativePlot {
                                     );
                                 }
                             }
-                            ui.interact(rect, ui.id().with(("plot-row", &name)), egui::Sense::hover())
-                                .on_hover_text(format!("所选时间范围内 {count} 个数据点"));
+                            ui.interact(
+                                rect,
+                                ui.id().with(("plot-row", &name)),
+                                egui::Sense::hover(),
+                            )
+                            .on_hover_text(format!("所选时间范围内 {count} 个数据点"));
                         }
                         None => {
                             painter.text(
@@ -1374,15 +1697,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dashed_gaps_keep_solid_samples_separate() {
+        let points = [[0.0, 1.0], [1.0, 2.0], [2.0, 3.0], [40.0, 4.0], [41.0, 5.0], [42.0, 6.0]];
+        assert_eq!(gap_threshold(&points), 5.0);
+        let segments = line_segments(&points, gap_threshold(&points));
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0], (points[..3].to_vec(), false));
+        assert_eq!(segments[1], (vec![points[2], points[3]], true));
+        assert_eq!(segments[2], (points[3..].to_vec(), false));
+        assert_eq!(reading_at(&points, 20.0), None);
+        assert_eq!(reading_at(&points, 41.0), Some(points[4]));
+    }
+
+    #[test]
+    fn scale_config_and_nearest_reading_keep_raw_data() {
+        let mut config = crate::models::AppConfig::default();
+        config.plot_scales.insert("电压".into(), 0.01);
+        let restored: crate::models::AppConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(restored.plot_scales["电压"], 0.01);
+        assert_eq!(
+            nearest_at(&[[10.0, 3300.0], [20.0, 3400.0]], 18.0),
+            Some([20.0, 3400.0])
+        );
+    }
+
+    #[test]
     fn saved_rules_keep_disabled_history_out_of_active_parser() {
         let rules = vec![
-            SavedRule { enabled: true, pattern: "a={温度}".into() },
-            SavedRule { enabled: false, pattern: "b={电压}".into() },
+            SavedRule {
+                enabled: true,
+                pattern: "a={温度}".into(),
+            },
+            SavedRule {
+                enabled: false,
+                pattern: "b={电压}".into(),
+            },
         ];
-        let restored: Vec<SavedRule> = serde_json::from_str(&serde_json::to_string(&rules).unwrap()).unwrap();
+        let restored: Vec<SavedRule> =
+            serde_json::from_str(&serde_json::to_string(&rules).unwrap()).unwrap();
         assert_eq!(restored, rules);
         assert_eq!(active_template(&restored), "a={温度}");
-        assert_eq!(Parser::compile(&active_template(&restored)).unwrap().rules.len(), 1);
+        assert_eq!(
+            Parser::compile(&active_template(&restored))
+                .unwrap()
+                .rules
+                .len(),
+            1
+        );
         assert_eq!(legacy_rules("a={温度}\nb={电压}").len(), 2);
     }
 
