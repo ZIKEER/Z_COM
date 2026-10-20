@@ -91,6 +91,12 @@ pub(crate) struct ReceiveView {
     /// 每行自动换行后的高度，首项对应 `heights_first` 行
     heights: VecDeque<f32>,
     heights_first: u64,
+    /// 上一帧看到的末行编号（不含），用于判断是否有新数据到达
+    seen_end: u64,
+    /// 上一帧“自动滚动”勾选状态，用于检测刚被勾选的时刻
+    auto_scroll_last: bool,
+    /// 待贴底：刚勾选或有新数据到达，跟随可用时执行一次后清除
+    pin_to_bottom: bool,
     layout_key: Option<(i32, bool)>,
     anchor: Option<Position>,
     cursor: Option<Position>,
@@ -216,13 +222,22 @@ impl ReceiveView {
         self.sync_heights(ui, lines, width, *ansi);
         let total: f32 = self.heights.iter().sum();
         let max_offset = (total - view_height).max(0.0);
-        // 跟随 = 勾选“自动滚动”且不在拖选中；拖选时保持当前位置，松开后继续跟随
+        // 刚勾选或有新数据到达时贴底；其余时候不指定偏移，用户可以自由滚动查看历史。
+        // 拖选中时保持位置，待松开后再贴底
+        let end = self.first_line + lines.len() as u64;
+        if end != self.seen_end {
+            self.pin_to_bottom = true;
+        }
+        if *auto_scroll && !self.auto_scroll_last {
+            self.pin_to_bottom = true;
+        }
+        self.seen_end = end;
+        self.auto_scroll_last = *auto_scroll;
         let follow = *auto_scroll && !self.dragging;
-        // 取消跟随时不指定偏移：画面保持当前位置，新数据只往下追加；
-        // 超过 5000 行时旧行被裁掉，内容随之上移
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        if follow {
+        if follow && self.pin_to_bottom {
             area = area.vertical_scroll_offset(max_offset);
+            self.pin_to_bottom = false;
         }
         let _output = area
             .show_viewport(ui, |ui, visible| {
