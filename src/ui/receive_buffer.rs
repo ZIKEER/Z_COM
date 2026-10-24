@@ -209,3 +209,105 @@ impl ReceiveBuffer {
         self.error.take()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_above_ten_mib_is_bounded_and_old_rows_support_random_access() {
+        let mut buffer = ReceiveBuffer::default();
+        let text = "x".repeat(1024);
+        for index in 0..12000 {
+            buffer
+                .push(Line::data(&format!("{index}: {text}")))
+                .unwrap();
+            assert!(buffer.resident_bytes + buffer.recent.capacity() * ENTRY_SIZE <= MEMORY_LIMIT);
+        }
+        assert_eq!(buffer.len(), 12000);
+        assert!(buffer.first_recent > 0);
+        assert_eq!(buffer.disk.as_ref().unwrap().lines, buffer.first_recent);
+        assert!(
+            buffer.recent.capacity() * std::mem::size_of::<Vec<u8>>()
+                + buffer.recent.iter().map(Vec::capacity).sum::<usize>()
+                <= MEMORY_LIMIT
+        );
+        for index in [
+            0,
+            8000,
+            1000,
+            11999,
+            buffer.first_recent - 1,
+            buffer.first_recent,
+        ] {
+            assert_eq!(
+                buffer.line(index).unwrap().plain(),
+                format!("{index}: {text}")
+            );
+        }
+        // Writing after reads must append correctly, without overwriting archived rows.
+        for index in 12000..12100 {
+            buffer
+                .push(Line::data(&format!("{index}: {text}")))
+                .unwrap();
+        }
+        assert_eq!(buffer.line(0).unwrap().plain(), format!("0: {text}"));
+        assert_eq!(
+            buffer.line(12099).unwrap().plain(),
+            format!("12099: {text}")
+        );
+        let directory = buffer.disk.as_ref().unwrap().directory.clone();
+        buffer.clear();
+        assert!(!directory.exists());
+        assert_eq!(buffer.len(), 0);
+        assert_eq!(buffer.resident_bytes, 0);
+        assert_eq!(buffer.recent.capacity(), 0);
+        assert!(buffer.line(0).is_none());
+        buffer.push(Line::data("new page")).unwrap();
+        assert_eq!(buffer.line(0).unwrap().plain(), "new page");
+    }
+
+    #[test]
+    fn oversized_row_and_surrounding_rows_keep_their_order_and_styles() {
+        let mut buffer = ReceiveBuffer::default();
+        buffer.limit = 256;
+        let first = super::super::terminal::event_line("00:00:00.000", "error", "中文错误");
+        let huge = Line::data(&format!("\u{1b}[31m{}\u{1b}[0m", "large".repeat(100)));
+        let last = Line::data("tail");
+        for line in [&first, &huge, &last] {
+            buffer.push(line.clone()).unwrap();
+        }
+        assert!(buffer.resident_bytes <= 256);
+        assert_eq!(buffer.line(0), Some(first));
+        assert_eq!(buffer.line(1), Some(huge));
+        assert_eq!(buffer.line(2), Some(last));
+        let directory = buffer.disk.as_ref().unwrap().directory.clone();
+        drop(buffer);
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn failed_spill_keeps_existing_history_and_returns_error() {
+        let mut buffer = ReceiveBuffer::default();
+        buffer.limit = 128;
+        buffer.push(Line::data("first")).unwrap();
+        let disk = buffer.disk().unwrap();
+        // Replace only the writer handle with a read-only handle to provoke an I/O failure.
+        disk.data = File::open(disk.directory.join("data")).unwrap();
+        assert!(buffer.push(Line::data(&"x".repeat(128))).is_err());
+        assert_eq!(buffer.len(), 1);
+        assert_eq!(buffer.line(0).unwrap().plain(), "first");
+    }
+
+    #[test]
+    fn mixed_record_sizes_also_account_for_vacant_ring_capacity() {
+        let mut buffer = ReceiveBuffer::default();
+        buffer.limit = 16384;
+        for _ in 0..2000 {
+            buffer.push(Line::data("small")).unwrap();
+        }
+        buffer.push(Line::data(&"large".repeat(3000))).unwrap();
+        assert!(buffer.resident_bytes + buffer.recent.capacity() * ENTRY_SIZE <= buffer.limit);
+        assert_eq!(buffer.line(2000).unwrap().plain(), "large".repeat(3000));
+    }
+}

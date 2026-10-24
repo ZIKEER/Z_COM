@@ -135,6 +135,37 @@ impl Inbox {
 mod tests {
     use super::*;
     #[test]
+    fn clear_excludes_queued_data_but_preserves_connection_state() {
+        let inbox = Inbox::default();
+        inbox.push(TransportEvent {
+            kind: "data".into(),
+            direction: "received".into(),
+            bytes: b"before clear".to_vec(),
+            message: String::new(),
+        });
+        inbox.push(TransportEvent {
+            kind: "disconnected".into(),
+            direction: "system".into(),
+            bytes: vec![],
+            message: "before clear".into(),
+        });
+        let baseline = inbox.clear_display();
+        assert_eq!(baseline.received, 12);
+        let state = inbox.pop().unwrap();
+        assert_eq!(state.event.kind, "disconnected");
+        assert!(!state.display);
+        assert_eq!(state.event.message, "before clear");
+        assert!(inbox.is_empty());
+        inbox.push(TransportEvent {
+            kind: "data".into(),
+            direction: "received".into(),
+            bytes: b"after".to_vec(),
+            message: String::new(),
+        });
+        assert_eq!(inbox.counters().received - baseline.received, 5);
+        assert_eq!(inbox.pop().unwrap().event.bytes, b"after");
+    }
+    #[test]
     fn bounds_display_backlog_without_losing_counters_or_connection_state() {
         let inbox = Inbox::default();
         inbox.push(TransportEvent {

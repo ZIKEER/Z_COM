@@ -390,6 +390,62 @@ impl ReceiveView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(count: usize) -> ReceiveBuffer {
+        let mut lines = ReceiveBuffer::default();
+        for index in 0..count {
+            lines.push(Line::data(&format!("row {index}"))).unwrap();
+        }
+        lines
+    }
+
+    fn frame(ctx: &egui::Context, view: &mut ReceiveView, lines: &mut ReceiveBuffer, follow: bool) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                view.ui(ui, lines, &mut false, &mut follow.clone());
+            });
+        });
+    }
+
+    #[test]
+    fn paused_view_keeps_position_while_history_grows_and_clear_resets_scroll() {
+        let ctx = egui::Context::default();
+        let mut view = ReceiveView::default();
+        let mut lines = rows(1000);
+        for _ in 0..3 {
+            frame(&ctx, &mut view, &mut lines, true);
+        }
+        let bottom = view.scroll_offset.y;
+        assert!(bottom > 17000.0);
+        frame(&ctx, &mut view, &mut lines, false);
+        for index in 1000..10000 {
+            lines.push(Line::data(&format!("row {index}"))).unwrap();
+        }
+        frame(&ctx, &mut view, &mut lines, false);
+        assert_eq!(view.scroll_offset.y, bottom);
+        // Dragging to 80% of the full scroll range corresponds to about row 8000.
+        view.scroll_offset.y = (lines.len() as f32 * LINE_HEIGHT - 284.0) * 0.8;
+        frame(&ctx, &mut view, &mut lines, false);
+        let row = (view.scroll_offset.y / LINE_HEIGHT) as u64;
+        assert!((7980..=8000).contains(&row));
+        assert_eq!(lines.line(row).unwrap().plain(), format!("row {row}"));
+        frame(&ctx, &mut view, &mut lines, true);
+        assert!(view.scroll_offset.y > 179000.0);
+        lines.clear();
+        view.clear();
+        lines.push(Line::data("after clear")).unwrap();
+        frame(&ctx, &mut view, &mut lines, false);
+        assert_eq!(view.scroll_offset.y, 0.0);
+        assert_eq!(lines.len(), 1);
+    }
+
     #[test]
     fn unicode_selection_and_select_all() {
         let mut view = ReceiveView::default();
