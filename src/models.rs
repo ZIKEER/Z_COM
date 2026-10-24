@@ -188,7 +188,7 @@ pub struct SerialSettings {
     pub frame_timeout: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransportEvent {
     pub kind: String,

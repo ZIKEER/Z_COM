@@ -454,7 +454,7 @@ impl App {
                     &self.config.display_mode,
                     self.config.display_ansi,
                 ));
-            } else if !event.message.is_empty() {
+            } else if timed.display && !event.message.is_empty() {
                 self.append(vec![crate::ui::terminal::event_line(
                     &stamp,
                     &event.kind,
@@ -467,6 +467,9 @@ impl App {
         self.received = counters
             .received
             .saturating_sub(self.counter_baseline.received);
+        if let Some(error) = self.events.take_error() {
+            self.error = error;
+        }
     }
 
     fn persist(&mut self) {
@@ -1080,7 +1083,7 @@ impl App {
         if clear {
             self.receive.clear();
             self.receive_view.clear();
-            self.counter_baseline = self.events.counters();
+            self.counter_baseline = self.events.clear_display();
             self.sent = 0;
             self.received = 0;
         }
