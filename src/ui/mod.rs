@@ -5,5 +5,6 @@ mod event_spool;
 pub(crate) mod events;
 pub(crate) mod plot;
 pub(crate) mod receive;
+mod receive_buffer;
 pub(crate) mod tasks;
 pub(crate) mod terminal;

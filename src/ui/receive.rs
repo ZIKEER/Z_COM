@@ -1,6 +1,7 @@
+use super::receive_buffer::{MEMORY_LIMIT, ReceiveBuffer};
 use crate::ui::terminal::Line;
 use eframe::egui::{self, Color32, Sense};
-use std::{collections::VecDeque, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Position {
@@ -9,11 +10,9 @@ struct Position {
 }
 
 const LINE_HEIGHT: f32 = 18.0;
-/// 正文列最小宽度，面板过窄时允许正文超出可视区域而不是逐字折行
-const MIN_BODY_WIDTH: f32 = 120.0;
 const SELECTION: Color32 = Color32::from_rgb(190, 220, 255);
 
-/// 一行排版结果：前缀在左，正文从 `indent` 处开始并在正文列内自动换行
+/// 一条数据一行，长行通过水平滚动查看，滚动位置与全局行号直接对应。
 struct LineLayout {
     prefix: Arc<egui::Galley>,
     body: Arc<egui::Galley>,
@@ -24,12 +23,8 @@ struct LineLayout {
 }
 
 impl LineLayout {
-    fn height(&self) -> f32 {
-        self.prefix
-            .size()
-            .y
-            .max(self.body.size().y)
-            .max(LINE_HEIGHT)
+    fn width(&self) -> f32 {
+        self.indent + self.body.size().x + 1.0
     }
 
     /// 行内坐标对应的字符位置（前缀与正文连续编号，与 `Line::plain` 一致）
@@ -87,52 +82,61 @@ impl LineLayout {
 
 #[derive(Default)]
 pub(crate) struct ReceiveView {
-    first_line: u64,
-    /// 每行自动换行后的高度，首项对应 `heights_first` 行
-    heights: VecDeque<f32>,
-    heights_first: u64,
     /// 上一帧看到的末行编号（不含），用于判断是否有新数据到达
     seen_end: u64,
     /// 上一帧“自动滚动”勾选状态，用于检测刚被勾选的时刻
     auto_scroll_last: bool,
     /// 待贴底：刚勾选或有新数据到达，跟随可用时执行一次后清除
     pin_to_bottom: bool,
-    layout_key: Option<(i32, bool)>,
     anchor: Option<Position>,
     cursor: Option<Position>,
     dragging: bool,
     focused: bool,
+    scroll_offset: egui::Vec2,
+    content_width: f32,
+    reset_scroll: bool,
+    copy_error: Option<String>,
 }
 
 impl ReceiveView {
-    pub fn trimmed(&mut self) {
-        self.first_line += 1;
-    }
     pub fn clear(&mut self) {
         *self = Self::default();
+        self.reset_scroll = true;
     }
-    pub fn select_all(&mut self, lines: &VecDeque<Line>) {
-        if let Some(last) = lines.back() {
+    pub fn select_all(&mut self, lines: &mut ReceiveBuffer) {
+        if lines.len() > 0 {
             self.anchor = Some(Position {
-                line: self.first_line,
+                line: 0,
                 character: 0,
             });
+            let last = lines.line(lines.len() - 1);
             self.cursor = Some(Position {
-                line: self.first_line + lines.len() as u64 - 1,
-                character: last.plain().chars().count(),
+                line: lines.len() - 1,
+                character: last
+                    .map(|line| line.plain().chars().count())
+                    .unwrap_or_default(),
             });
         }
     }
-    pub fn selected(&self, lines: &VecDeque<Line>) -> String {
+    #[cfg(test)]
+    fn selected(&self, lines: &mut ReceiveBuffer) -> String {
         let Some((start, end)) = self.range() else {
             return String::new();
         };
-        let mut output = Vec::new();
-        for (index, line) in lines.iter().enumerate() {
-            let line_number = self.first_line + index as u64;
-            if line_number < start.line || line_number > end.line {
-                continue;
-            }
+        self.text_range(lines, start, end).unwrap_or_default()
+    }
+
+    fn text_range(
+        &self,
+        lines: &mut ReceiveBuffer,
+        start: Position,
+        end: Position,
+    ) -> Result<String, String> {
+        let mut output = String::new();
+        for line_number in start.line..=end.line.min(lines.len().saturating_sub(1)) {
+            let Some(line) = lines.line(line_number) else {
+                return Err("读取接收缓存失败，未复制".into());
+            };
             let plain = line.plain();
             let begin = if line_number == start.line {
                 start.character
@@ -144,15 +148,48 @@ impl ReceiveView {
             } else {
                 plain.chars().count()
             };
-            output.push(
-                plain
-                    .chars()
-                    .skip(begin)
-                    .take(finish.saturating_sub(begin))
-                    .collect::<String>(),
-            );
+            let text = plain
+                .chars()
+                .skip(begin)
+                .take(finish.saturating_sub(begin))
+                .collect::<String>();
+            let separator = usize::from(line_number != start.line);
+            if output.len() + separator + text.len() > MEMORY_LIMIT {
+                return Err("复制内容超过 10 MiB，请缩小选区；完整数据可查看日志文件".into());
+            }
+            if separator != 0 {
+                output.push('\n');
+            }
+            output.push_str(&text);
         }
-        output.join("\n")
+        Ok(output)
+    }
+
+    fn copy(&mut self, context: &egui::Context, lines: &mut ReceiveBuffer, all: bool) {
+        let range = if all && lines.len() > 0 {
+            Some((
+                Position {
+                    line: 0,
+                    character: 0,
+                },
+                Position {
+                    line: lines.len() - 1,
+                    character: usize::MAX,
+                },
+            ))
+        } else {
+            self.range()
+        };
+        if let Some((start, end)) = range {
+            match self.text_range(lines, start, end) {
+                Ok(text) => context.copy_text(text),
+                Err(error) => self.copy_error = Some(error),
+            }
+        }
+    }
+
+    pub fn take_error(&mut self) -> Option<String> {
+        self.copy_error.take()
     }
     fn range(&self) -> Option<(Position, Position)> {
         let anchor = self.anchor?;
@@ -160,7 +197,7 @@ impl ReceiveView {
         Some((anchor.min(cursor), anchor.max(cursor)))
     }
 
-    fn line_layout(ui: &egui::Ui, line: &Line, ansi: bool, width: f32) -> LineLayout {
+    fn line_layout(ui: &egui::Ui, line: &Line, ansi: bool) -> LineLayout {
         let parts = crate::ui::terminal::layout_parts(line, ansi);
         let shape = |mut job: egui::text::LayoutJob, max_width: f32| {
             job.wrap.max_width = max_width;
@@ -168,48 +205,20 @@ impl ReceiveView {
         };
         let prefix = shape(parts.prefix, f32::INFINITY);
         let indent = prefix.size().x;
-        let body_width = (width - indent).max(MIN_BODY_WIDTH);
         LineLayout {
             prefix_chars: prefix.text().chars().count(),
             prefix_bold: shape(parts.prefix_bold, f32::INFINITY),
-            body: shape(parts.body, body_width),
-            body_bold: shape(parts.body_bold, body_width),
+            body: shape(parts.body, f32::INFINITY),
+            body_bold: shape(parts.body_bold, f32::INFINITY),
             prefix,
             indent,
         }
     }
 
-    /// 同步每行换行后的高度缓存；宽度或 ANSI 开关变化时整体重算
-    fn sync_heights(&mut self, ui: &egui::Ui, lines: &VecDeque<Line>, width: f32, ansi: bool) {
-        let key = (width.round() as i32, ansi);
-        if self.layout_key != Some(key) {
-            self.layout_key = Some(key);
-            self.heights.clear();
-        }
-        while self.heights_first < self.first_line && !self.heights.is_empty() {
-            self.heights.pop_front();
-            self.heights_first += 1;
-        }
-        if self.heights.is_empty() {
-            self.heights_first = self.first_line;
-        }
-        self.heights.truncate(lines.len());
-        for line in lines.iter().skip(self.heights.len()) {
-            let height = Self::line_layout(ui, line, ansi, width).height();
-            self.heights.push_back(height.max(LINE_HEIGHT));
-        }
-    }
-
-    /// 判断是否滚离底部（用于测试）
-    #[allow(dead_code)]
-    fn scrolled_away(offset: f32, max_offset: f32) -> bool {
-        offset < max_offset - 1.0
-    }
-
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
-        lines: &VecDeque<Line>,
+        lines: &mut ReceiveBuffer,
         ansi: &mut bool,
         auto_scroll: &mut bool,
     ) -> bool {
@@ -217,14 +226,13 @@ impl ReceiveView {
         let mut clear = false;
         let viewport = ui.available_rect_before_wrap();
         let width = ui.available_width().max(40.0);
-        let view_height = ui.available_height();
-        // 先同步行高，再决定本帧偏移：跟随时贴底，否则保持锚点行不动
-        self.sync_heights(ui, lines, width, *ansi);
-        let total: f32 = self.heights.iter().sum();
+        let view_height = ui.available_height() - ui.spacing().scroll.allocated_width();
+        // 每条缓存记录按一行计算总高度；旧行按需从文件读回，视口外不会进入内存。
+        let total = lines.len() as f32 * LINE_HEIGHT;
         let max_offset = (total - view_height).max(0.0);
         // 刚勾选或有新数据到达时贴底；其余时候不指定偏移，用户可以自由滚动查看历史。
         // 拖选中时保持位置，待松开后再贴底
-        let end = self.first_line + lines.len() as u64;
+        let end = lines.len();
         if end != self.seen_end {
             self.pin_to_bottom = true;
         }
@@ -234,109 +242,118 @@ impl ReceiveView {
         self.seen_end = end;
         self.auto_scroll_last = *auto_scroll;
         let follow = *auto_scroll && !self.dragging;
-        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let salt = egui::Id::new("receive-scroll");
+        let id = ui.make_persistent_id(salt);
+        if self.reset_scroll {
+            egui::scroll_area::State::default().store(&context, id);
+            self.reset_scroll = false;
+        }
+        let mut area = egui::ScrollArea::both()
+            .id_salt(salt)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .scroll_offset(self.scroll_offset)
+            .auto_shrink([false, false]);
         if follow && self.pin_to_bottom {
             area = area.vertical_scroll_offset(max_offset);
             self.pin_to_bottom = false;
         }
-        let _output = area
-            .show_viewport(ui, |ui, visible| {
-                let origin = ui.max_rect().min;
-                ui.set_min_size(egui::vec2(width, total));
-                let pointer = context.input(|input| input.pointer.interact_pos());
-                let mut top = 0.0;
-                let heights: Vec<f32> = self.heights.iter().copied().collect();
-                for (index, height) in heights.into_iter().enumerate() {
-                    let bottom = top + height;
-                    if bottom < visible.top() {
-                        top = bottom;
-                        continue;
-                    }
-                    if top > visible.bottom() {
-                        break;
-                    }
-                    let layout = Self::line_layout(ui, &lines[index], *ansi, width);
-                    let rect = egui::Rect::from_min_size(
-                        origin + egui::vec2(0.0, top),
-                        egui::vec2(width, height),
-                    );
-                    top = bottom;
-                    let line_number = self.first_line + index as u64;
-                    let response =
-                        ui.interact(rect, ui.id().with(line_number), Sense::click_and_drag());
-                    let position_at = |pointer: egui::Pos2| Position {
-                        line: line_number,
-                        character: layout.character_at(pointer - rect.min),
-                    };
-                    if response.drag_started() || response.clicked() {
-                        if let Some(pointer) = pointer {
-                            let position = position_at(pointer);
-                            if !context.input(|input| input.modifiers.shift)
-                                || self.anchor.is_none()
-                            {
-                                self.anchor = Some(position);
-                            }
-                            self.cursor = Some(position);
-                            self.dragging = response.drag_started();
-                            self.focused = true;
-                        }
-                    }
-                    if self.dragging && context.input(|input| input.pointer.primary_down()) {
-                        if let Some(pointer) = pointer {
-                            if pointer.y >= rect.top() && pointer.y < rect.bottom() {
-                                self.cursor = Some(position_at(pointer));
-                            }
-                        }
-                    }
-                    if let Some((start, end)) = self.range() {
-                        if line_number >= start.line && line_number <= end.line {
-                            let begin = if line_number == start.line {
-                                start.character
-                            } else {
-                                0
-                            };
-                            let finish = if line_number == end.line {
-                                end.character
-                            } else {
-                                usize::MAX
-                            };
-                            layout.paint_selection(ui.painter(), rect.min, begin, finish);
-                        }
-                    }
-                    layout.paint(ui.painter(), rect.min);
-                    response.context_menu(|ui| {
-                        if ui.button("复制选区").clicked() {
-                            context.copy_text(self.selected(lines));
-                            ui.close_menu();
-                        }
-                        if ui.button("全选").clicked() {
-                            self.select_all(lines);
-                            ui.close_menu();
-                        }
-                        if ui.button("复制全部").clicked() {
-                            context.copy_text(
-                                lines.iter().map(Line::plain).collect::<Vec<_>>().join("\n"),
-                            );
-                            ui.close_menu();
-                        }
-                        ui.checkbox(ansi, "ANSI 颜色显示");
-                        if ui.button("清空并重置计数").clicked() {
-                            clear = true;
-                            ui.close_menu();
-                        }
-                    });
+        let output = area.show_viewport(ui, |ui, visible| {
+            let origin = ui.max_rect().min;
+            let pointer = context.input(|input| input.pointer.interact_pos());
+            let first = (visible.top() / LINE_HEIGHT).floor().max(0.0) as u64;
+            let last = (visible.bottom() / LINE_HEIGHT).ceil() as u64;
+            for index in first..last.min(lines.len()) {
+                let top = index as f32 * LINE_HEIGHT;
+                let bottom = top + LINE_HEIGHT;
+                if bottom < visible.top() {
+                    continue;
                 }
-                if self.dragging {
+                if top > visible.bottom() {
+                    break;
+                }
+                let Some(line) = lines.line(index) else {
+                    continue;
+                };
+                let layout = Self::line_layout(ui, &line, *ansi);
+                self.content_width = self.content_width.max(layout.width());
+                let rect = egui::Rect::from_min_size(
+                    origin + egui::vec2(0.0, top),
+                    egui::vec2(width.max(self.content_width), LINE_HEIGHT),
+                );
+                let line_number = index;
+                let response =
+                    ui.interact(rect, ui.id().with(line_number), Sense::click_and_drag());
+                let position_at = |pointer: egui::Pos2| Position {
+                    line: line_number,
+                    character: layout.character_at(pointer - rect.min),
+                };
+                if response.drag_started() || response.clicked() {
                     if let Some(pointer) = pointer {
-                        if pointer.y < viewport.top() {
-                            ui.scroll_with_delta(egui::vec2(0.0, LINE_HEIGHT));
+                        let position = position_at(pointer);
+                        if !context.input(|input| input.modifiers.shift) || self.anchor.is_none() {
+                            self.anchor = Some(position);
                         }
-                        if pointer.y > viewport.bottom() {
-                            ui.scroll_with_delta(egui::vec2(0.0, -LINE_HEIGHT));
+                        self.cursor = Some(position);
+                        self.dragging = response.drag_started();
+                        self.focused = true;
+                    }
+                }
+                if self.dragging && context.input(|input| input.pointer.primary_down()) {
+                    if let Some(pointer) = pointer {
+                        if pointer.y >= rect.top() && pointer.y < rect.bottom() {
+                            self.cursor = Some(position_at(pointer));
                         }
                     }
                 }
-            });
+                if let Some((start, end)) = self.range() {
+                    if line_number >= start.line && line_number <= end.line {
+                        let begin = if line_number == start.line {
+                            start.character
+                        } else {
+                            0
+                        };
+                        let finish = if line_number == end.line {
+                            end.character
+                        } else {
+                            usize::MAX
+                        };
+                        layout.paint_selection(ui.painter(), rect.min, begin, finish);
+                    }
+                }
+                layout.paint(ui.painter(), rect.min);
+                response.context_menu(|ui| {
+                    if ui.button("复制选区").clicked() {
+                        self.copy(&context, lines, false);
+                        ui.close_menu();
+                    }
+                    if ui.button("全选").clicked() {
+                        self.select_all(lines);
+                        ui.close_menu();
+                    }
+                    if ui.button("复制全部").clicked() {
+                        self.copy(&context, lines, true);
+                        ui.close_menu();
+                    }
+                    ui.checkbox(ansi, "ANSI 颜色显示");
+                    if ui.button("清空并重置计数").clicked() {
+                        clear = true;
+                        ui.close_menu();
+                    }
+                });
+            }
+            ui.set_min_size(egui::vec2(width.max(self.content_width), total));
+            if self.dragging {
+                if let Some(pointer) = pointer {
+                    if pointer.y < viewport.top() {
+                        ui.scroll_with_delta(egui::vec2(0.0, LINE_HEIGHT));
+                    }
+                    if pointer.y > viewport.bottom() {
+                        ui.scroll_with_delta(egui::vec2(0.0, -LINE_HEIGHT));
+                    }
+                }
+            }
+        });
+        self.scroll_offset = output.state.offset;
         // 移除自动取消勾选逻辑：用户手动滚动后保持勾选状态
         // 允许临时查看历史，用户需显式点击勾选框来停止自动滚动
         if !context.input(|input| input.pointer.primary_down()) {
@@ -363,7 +380,7 @@ impl ReceiveView {
                     .any(|event| matches!(event, egui::Event::Copy))
             });
             if copy {
-                context.copy_text(self.selected(lines));
+                self.copy(&context, lines, false);
             }
         }
         clear
@@ -374,20 +391,12 @@ impl ReceiveView {
 mod tests {
     use super::*;
     #[test]
-    fn only_moving_away_from_bottom_counts_as_scrolling_up() {
-        // 在底部（含 1 像素误差）不算滚动；离开底部才算
-        assert!(!ReceiveView::scrolled_away(980.0, 980.0));
-        assert!(!ReceiveView::scrolled_away(979.5, 980.0));
-        assert!(ReceiveView::scrolled_away(900.0, 980.0));
-        // 内容不足一屏时最大偏移为 0，永远不算滚动
-        assert!(!ReceiveView::scrolled_away(0.0, 0.0));
-    }
-
-    #[test]
-    fn selection_survives_scrolling_and_trimming_and_uses_unicode_positions() {
+    fn unicode_selection_and_select_all() {
         let mut view = ReceiveView::default();
-        let mut lines =
-            VecDeque::from([Line::data("abc"), Line::data("中文def"), Line::data("last")]);
+        let mut lines = ReceiveBuffer::default();
+        for text in ["abc", "中文def", "last"] {
+            lines.push(Line::data(text)).unwrap();
+        }
         view.anchor = Some(Position {
             line: 0,
             character: 1,
@@ -396,11 +405,8 @@ mod tests {
             line: 1,
             character: 2,
         });
-        assert_eq!(view.selected(&lines), "bc\n中文");
-        lines.pop_front();
-        view.trimmed();
-        assert_eq!(view.selected(&lines), "中文");
-        view.select_all(&lines);
-        assert_eq!(view.selected(&lines), "中文def\nlast");
+        assert_eq!(view.selected(&mut lines), "bc\n中文");
+        view.select_all(&mut lines);
+        assert_eq!(view.selected(&mut lines), "abc\n中文def\nlast");
     }
 }

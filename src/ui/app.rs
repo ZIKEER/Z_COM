@@ -8,7 +8,6 @@ use crate::{
 };
 use eframe::egui::{self, Color32};
 use std::{
-    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -74,7 +73,7 @@ struct App {
     counter_baseline: crate::ui::events::Counters,
     sink: EventSink,
     devices: Vec<DeviceEntry>,
-    receive: VecDeque<crate::ui::terminal::Line>,
+    receive: crate::ui::receive_buffer::ReceiveBuffer,
     receive_view: crate::ui::receive::ReceiveView,
     send_text: String,
     connected: bool,
@@ -208,7 +207,7 @@ impl App {
             events,
             sink,
             devices: Vec::new(),
-            receive: VecDeque::new(),
+            receive: Default::default(),
             receive_view: Default::default(),
             send_text: String::new(),
             connected: false,
@@ -408,10 +407,9 @@ impl App {
 
     fn append(&mut self, lines: Vec<crate::ui::terminal::Line>) {
         for line in lines {
-            self.receive.push_back(line);
-            while self.receive.len() > 5000 {
-                self.receive.pop_front();
-                self.receive_view.trimmed();
+            if let Err(error) = self.receive.push(line) {
+                self.error = format!("写入接收缓存失败：{error}");
+                break;
             }
         }
     }
@@ -1075,7 +1073,7 @@ impl App {
             .show(ui, |ui| {
                 clear |= self.receive_view.ui(
                     ui,
-                    &self.receive,
+                    &mut self.receive,
                     &mut self.config.display_ansi,
                     &mut self.config.auto_scroll,
                 );
@@ -1086,6 +1084,12 @@ impl App {
             self.counter_baseline = self.events.clear_display();
             self.sent = 0;
             self.received = 0;
+        }
+        if let Some(error) = self.receive.take_error() {
+            self.error = error;
+        }
+        if let Some(error) = self.receive_view.take_error() {
+            self.error = error;
         }
     }
 

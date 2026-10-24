@@ -19,6 +19,24 @@ pub(crate) enum Style {
 }
 
 impl Style {
+    fn from_cache(value: u8) -> Option<Self> {
+        Some(match value {
+            0 => Self::Timestamp,
+            1 => Self::Arrow,
+            2 => Self::HexLabel,
+            3 => Self::AsciiLabel,
+            4 => Self::Data,
+            5 => Self::EventMarker,
+            6 => Self::Connected,
+            7 => Self::Disconnected,
+            8 => Self::Error,
+            9 => Self::Warning,
+            10 => Self::Peer,
+            11 => Self::Info,
+            _ => return None,
+        })
+    }
+
     /// 原版 CSS 中 font-weight ≥ 600 的片段
     fn bold(self) -> bool {
         !matches!(self, Self::Data)
@@ -66,6 +84,50 @@ impl Line {
     pub(crate) fn plain(&self) -> String {
         layout(self, false).text
     }
+
+    /// 将一行编码为缓存文件记录。缓存保留样式片段，读回后仍可按当前 ANSI 设置绘制。
+    pub(crate) fn cache_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(
+            4 + self
+                .spans
+                .iter()
+                .map(|(_, text)| 5 + text.len())
+                .sum::<usize>(),
+        );
+        bytes.extend_from_slice(&(self.spans.len() as u32).to_le_bytes());
+        for (style, text) in &self.spans {
+            bytes.push(*style as u8);
+            bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        bytes
+    }
+
+    pub(crate) fn from_cache_bytes(bytes: &[u8]) -> Option<Self> {
+        let mut cursor = 0usize;
+        let count = read_u32(bytes, &mut cursor)? as usize;
+        if count > bytes.len().saturating_sub(4) / 5 {
+            return None;
+        }
+        let mut spans = Vec::with_capacity(count);
+        for _ in 0..count {
+            let style = Style::from_cache(*bytes.get(cursor)?)?;
+            cursor += 1;
+            let length = read_u32(bytes, &mut cursor)? as usize;
+            let end = cursor.checked_add(length)?;
+            let text = String::from_utf8(bytes.get(cursor..end)?.to_vec()).ok()?;
+            cursor = end;
+            spans.push((style, text));
+        }
+        (cursor == bytes.len()).then_some(Self { spans })
+    }
+}
+
+fn read_u32(bytes: &[u8], cursor: &mut usize) -> Option<u32> {
+    let end = cursor.checked_add(4)?;
+    let value = u32::from_le_bytes(bytes.get(*cursor..end)?.try_into().ok()?);
+    *cursor = end;
+    Some(value)
 }
 
 /// 原版 ASCII 模式续行缩进宽度，等于 `[HH:MM:SS.mmm] ← ASCII: ` 的长度。
