@@ -565,7 +565,8 @@ impl App {
                         false,
                     );
                 });
-                ui.add_enabled_ui(idle && !self.scanning, |ui| {
+                // 连接状态下也允许刷新：扫描不会打开串口，SEGGER 枚举被占用时自动跳过
+                ui.add_enabled_ui(!self.scanning, |ui| {
                     let hint = if self.scanning {
                         "正在扫描设备"
                     } else {
