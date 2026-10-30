@@ -43,11 +43,18 @@ impl Tasks {
                 while let Ok(task) = commands.recv() {
                     let result = match task {
                         Task::Scan(config, directory) => {
-                            let (devices, mut warnings) = crate::collect_devices(
-                                config.support_probes,
-                                config.show_generic_jtag_adapters,
-                                &config.jlink_sdk_path,
-                            );
+                            // 捕获 panic，避免后台线程退出后 scanning 永久卡住、刷新失效
+                            let (devices, mut warnings) =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    crate::collect_devices(
+                                        config.support_probes,
+                                        config.show_generic_jtag_adapters,
+                                        &config.jlink_sdk_path,
+                                    )
+                                }))
+                                .unwrap_or_else(|_| {
+                                    (Vec::new(), vec!["扫描设备时发生内部错误，请重试".into()])
+                                });
                             let targets = crate::transport::list_custom_probe_targets(
                                 &directory.join("probe_rs_targets"),
                             )
