@@ -288,7 +288,8 @@ impl ReceiveView {
                     character: layout.character_at(pointer - rect.min),
                 };
                 if response.drag_started() || response.clicked() {
-                    if let Some(pointer) = pointer {
+                    let origin = context.input(|input| input.pointer.press_origin()).or(pointer);
+                    if let Some(pointer) = origin {
                         let position = position_at(pointer);
                         if !context.input(|input| input.modifiers.shift) || self.anchor.is_none() {
                             self.anchor = Some(position);
@@ -444,6 +445,58 @@ mod tests {
         frame(&ctx, &mut view, &mut lines, false);
         assert_eq!(view.scroll_offset.y, 0.0);
         assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn drag_selection_starts_at_press_position() {
+        let ctx = egui::Context::default();
+        let mut view = ReceiveView::default();
+        let mut lines = ReceiveBuffer::default();
+        lines.push(Line::data("abcdefghij")).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 300.0));
+        let mut press_x = 0.0;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let layout = ReceiveView::line_layout(ui, &lines.line(0).unwrap(), false);
+                        press_x = layout.body.rows[0].x_offset(3) + 2.0;
+                    });
+            },
+        );
+        let press = egui::pos2(press_x, 9.0);
+        let pointer = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut frame = |input: egui::RawInput| {
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        view.ui(ui, &mut lines, &mut false, &mut false);
+                    });
+            });
+        };
+        frame(pointer(vec![egui::Event::PointerMoved(press)]));
+        frame(pointer(vec![egui::Event::PointerMoved(press), button(press, true)]));
+        let dragged = press + egui::vec2(30.0, 0.0);
+        frame(pointer(vec![egui::Event::PointerMoved(dragged)]));
+        frame(pointer(vec![egui::Event::PointerMoved(dragged + egui::vec2(10.0, 0.0))]));
+        frame(pointer(vec![button(dragged, false)]));
+        assert_eq!(view.anchor.map(|position| position.character), Some(3));
     }
 
     #[test]
