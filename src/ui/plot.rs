@@ -2,7 +2,7 @@
 //!
 //! 实时数据与导入的日志各自保存一份数据集；横轴范围 0–24 时，跨天时实时数据清空重画。
 
-use chrono::{NaiveDate, NaiveDateTime, Timelike};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use eframe::egui::{self, Color32};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -276,6 +276,12 @@ fn nearest_at(points: &[[f64; 2]], time: f64) -> Option<[f64; 2]> {
     .copied()
 }
 
+/// 查找与 `time` 完全相等的点，用于按时间戳对齐多条曲线导出 CSV
+fn exact_at(points: &[[f64; 2]], time: f64) -> Option<[f64; 2]> {
+    let index = points.partition_point(|point| point[0] < time);
+    points.get(index).copied().filter(|point| point[0] == time)
+}
+
 /// 超过常见采样间隔三倍（至少 5 秒）的两点之间表示数据断档。
 fn gap_threshold(points: &[[f64; 2]]) -> f64 {
     let mut intervals: Vec<f64> = points.windows(2).map(|pair| pair[1][0] - pair[0][0])
@@ -330,8 +336,6 @@ pub(crate) struct NativePlot {
     paused: bool,
     error: String,
     notice: String,
-    y_min: String,
-    y_max: String,
     /// 当前显示的时间范围（一天内秒数）
     range: (f64, f64),
     follow: bool,
@@ -437,6 +441,22 @@ impl NativePlot {
             .unwrap_or(1.0)
     }
 
+    /// 字段名列表：先按规则声明顺序，再补上规则之外但数据集中存在的字段（如导入的 CSV）
+    fn series_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .parser
+            .fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect();
+        for name in self.active().series.keys() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
     fn color(&self, name: &str) -> Color32 {
         let index = self
             .parser
@@ -521,6 +541,79 @@ impl NativePlot {
             Ok(None) => {}
             Err(error) => self.notice = error,
         }
+    }
+
+    /// 选择 CSV 文件并在后台解析；格式需与 `export_csv` 一致：首列 `time`，其余列为字段名
+    fn import_csv(&mut self, context: egui::Context) {
+        let directory = self.log_directory.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.importing = Some(receiver);
+        std::thread::spawn(move || {
+            let path = rfd::FileDialog::new()
+                .set_title("导入 CSV")
+                .add_filter("CSV", &["csv"])
+                .set_directory(&directory)
+                .pick_file();
+            let result = match path {
+                Some(path) => parse_csv_file(&path).map(Some),
+                None => Ok(None),
+            };
+            let _ = sender.send(result);
+            context.request_repaint();
+        });
+    }
+
+    /// 将当前显示的数据集（实时或历史）导出为 CSV：首列 `time`，其余列按字段顺序排列
+    fn export_csv(&mut self) {
+        match self.build_csv() {
+            Ok((date, content)) => {
+                let path = rfd::FileDialog::new()
+                    .set_title("导出 CSV")
+                    .add_filter("CSV", &["csv"])
+                    .set_directory(&self.log_directory)
+                    .set_file_name(format!("plot_{date}.csv"))
+                    .save_file();
+                if let Some(path) = path {
+                    match std::fs::write(&path, content) {
+                        Ok(()) => self.notice.clear(),
+                        Err(error) => self.notice = format!("导出失败：{error}"),
+                    }
+                }
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+
+    fn build_csv(&self) -> Result<(NaiveDate, String), String> {
+        let dataset = self.active();
+        let date = dataset.date.ok_or("没有可导出的数据")?;
+        let names = self.series_names();
+        let mut times: Vec<f64> = dataset
+            .series
+            .values()
+            .flat_map(|points| points.iter().map(|point| point[0]))
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times.dedup();
+        if names.is_empty() || times.is_empty() {
+            return Err("没有可导出的数据".into());
+        }
+        let mut content = String::from("time");
+        for name in &names {
+            content.push(',');
+            content.push_str(name);
+        }
+        for time in times {
+            content.push('\n');
+            content.push_str(&timestamp(date, time));
+            for name in &names {
+                content.push(',');
+                if let Some(point) = dataset.series.get(name).and_then(|points| exact_at(points, time)) {
+                    content.push_str(&trim_number(point[1]));
+                }
+            }
+        }
+        Ok((date, content))
     }
 
     fn back_to_live(&mut self) {
@@ -628,6 +721,24 @@ impl NativePlot {
                     self.import(None, ui.ctx().clone());
                 }
             }
+            if ui
+                .add_enabled(
+                    !importing,
+                    egui::Button::new(if importing { "导入中…" } else { "导入 CSV" }),
+                )
+                .on_hover_text("选择一个首列为 time、其余列为字段名的 CSV 文件并绘制当天曲线")
+                .clicked()
+            {
+                self.notice.clear();
+                self.import_csv(ui.ctx().clone());
+            }
+            if ui
+                .button("导出 CSV")
+                .on_hover_text("将当前曲线数据（实时或历史）导出为 CSV")
+                .clicked()
+            {
+                self.export_csv();
+            }
             if let Some(history) = &self.history {
                 let label = format!(
                     "历史：{}{}",
@@ -666,27 +777,25 @@ impl NativePlot {
             }
             ui.separator();
             self.scale_menu(ui);
-            ui.label("Y 最小");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.y_min)
-                    .desired_width(64.0)
-                    .hint_text("自动"),
-            );
-            ui.label("Y 最大");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.y_max)
-                    .desired_width(64.0)
-                    .hint_text("自动"),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(if self.table_hidden { "‹ 展开表格" } else { "› 收起表格" })
-                    .on_hover_text("收起表格以扩大曲线区域，再次点击可恢复")
-                    .clicked()
-                {
-                    self.table_hidden = !self.table_hidden;
-                }
-            });
+            // 贴在当前行最右侧；空间不足时不强行插入空白，交给 horizontal_wrapped 正常换行，避免重叠
+            let label = if self.table_hidden { "‹ 展开表格" } else { "› 收起表格" };
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let text_width = ui
+                .fonts(|fonts| fonts.layout_no_wrap(label.into(), font, Color32::WHITE))
+                .size()
+                .x;
+            let button_width = text_width + ui.spacing().button_padding.x * 2.0;
+            let remaining = ui.max_rect().right() - ui.cursor().left();
+            if remaining > button_width + ui.spacing().item_spacing.x {
+                ui.add_space(remaining - button_width - ui.spacing().item_spacing.x);
+            }
+            if ui
+                .button(label)
+                .on_hover_text("收起表格以扩大曲线区域，再次点击可恢复")
+                .clicked()
+            {
+                self.table_hidden = !self.table_hidden;
+            }
         });
         if previous_view == "rules" && self.view != "rules" {
             if let Err(error) = self.save_rule_draft(ui.ctx()) {
@@ -957,12 +1066,6 @@ impl NativePlot {
 
     fn plot_ui(&mut self, ui: &mut egui::Ui) {
         let (start, end) = self.range;
-        let manual_y = match (self.y_min.parse::<f64>(), self.y_max.parse::<f64>()) {
-            (Ok(min), Ok(max)) if min.is_finite() && max.is_finite() && min < max => {
-                Some((min, max))
-            }
-            _ => None,
-        };
         let styles: BTreeMap<String, (Color32, String)> = self
             .active()
             .series
@@ -1016,14 +1119,8 @@ impl NativePlot {
                     (low.min(value), high.max(value))
                 }))
             });
-        let (low, high) = manual_y.or(auto_y).unwrap_or((0.0, 1.0));
-        let padding = if manual_y.is_some() {
-            0.0
-        } else if high > low {
-            (high - low) * 0.06
-        } else {
-            1.0
-        };
+        let (low, high) = auto_y.unwrap_or((0.0, 1.0));
+        let padding = if high > low { (high - low) * 0.06 } else { 1.0 };
         let bounds =
             egui_plot::PlotBounds::from_min_max([start, low - padding], [end, high + padding]);
         // 横轴完全由时间范围控制，纵轴每帧按可见数据自动适配
@@ -1328,20 +1425,7 @@ impl NativePlot {
     }
 
     fn table_ui(&mut self, ui: &mut egui::Ui) {
-        let mut names: Vec<String> = self
-            .parser
-            .fields
-            .iter()
-            .map(|field| field.name.clone())
-            .collect();
-        let extra: Vec<String> = self
-            .active()
-            .series
-            .keys()
-            .filter(|name| !names.contains(name))
-            .cloned()
-            .collect();
-        names.extend(extra);
+        let names = self.series_names();
         let rows: Vec<(String, String, bool, Color32)> = names
             .iter()
             .map(|name| {
@@ -1575,6 +1659,76 @@ fn downsample(points: &[[f64; 2]], start: f64, end: f64, columns: usize) -> Vec<
         }
     }
     output
+}
+
+/// `date` 与一天内秒数合成完整时间戳，格式与日志时间戳一致，供 CSV 导出/导入互认
+fn timestamp(date: NaiveDate, seconds: f64) -> String {
+    let millis = (seconds.clamp(0.0, DAY - 0.001) * 1000.0).round() as u32;
+    let time = NaiveTime::from_num_seconds_from_midnight_opt(millis / 1000, (millis % 1000) * 1_000_000)
+        .unwrap_or_default();
+    NaiveDateTime::new(date, time)
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string()
+}
+
+/// 读取由 `export_csv` 导出（或手工整理）的 CSV：首列 `time`，其余列为字段名，按行解析为数据集
+fn parse_csv_file(path: &Path) -> Result<History, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("读取 CSV 失败：{error}"))?;
+    let mut lines = text.lines();
+    let header = lines.next().ok_or("CSV 文件为空")?;
+    let mut columns = header.split(',');
+    if columns.next().map(str::trim) != Some("time") {
+        return Err("CSV 第一列需为 time".into());
+    }
+    let names: Vec<String> = columns.map(|name| name.trim().to_owned()).collect();
+    if names.is_empty() {
+        return Err("CSV 中没有数据列".into());
+    }
+    let mut data = Dataset::default();
+    for line in lines {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split(',');
+        let Some(Ok(at)) = fields
+            .next()
+            .map(|stamp| NaiveDateTime::parse_from_str(stamp.trim(), "%Y-%m-%d %H:%M:%S%.3f"))
+        else {
+            continue;
+        };
+        match data.date {
+            None => data.date = Some(at.date()),
+            Some(date) if date != at.date() => continue,
+            Some(_) => {}
+        }
+        let time = seconds_of_day(at);
+        let mut records = 0;
+        for (name, value) in names.iter().zip(fields) {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            if let Ok(value) = value.parse::<f64>()
+                && value.is_finite()
+            {
+                data.push(name, time, value);
+                records += 1;
+            }
+        }
+        data.mark(time, records);
+    }
+    if data.date.is_none() {
+        return Err("CSV 中没有有效的数据行".into());
+    }
+    Ok(History {
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path: path.to_path_buf(),
+        data,
+    })
 }
 
 /// 读取 Z_COM 日志，按 `← HEX:` 行还原接收字节并以该包的时间戳解析
@@ -1826,6 +1980,47 @@ mod tests {
         // 跨包的报文在后一包的时刻完成解析；发送方向不参与
         assert_eq!(data.series["臂电压"], vec![[57903.3, 48321.0]]);
         assert_eq!(data.minutes[16 * 60 + 5], 1);
+    }
+
+    #[test]
+    fn csv_export_import_round_trip_keeps_sparse_columns() {
+        let mut plot = plot("t={温度},v={电压}\\r\\n\nt2={温度}\\r\\n");
+        plot.consume(b"t=25.5,v=3300\r\n", at("2026-10-13 08:00:00.000"));
+        plot.consume(b"t2=26\r\n", at("2026-10-13 08:00:01.000"));
+        let (date, csv) = plot.build_csv().unwrap();
+        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 10, 13).unwrap());
+        let mut lines = csv.lines();
+        assert_eq!(lines.next().unwrap(), "time,温度,电压");
+        assert_eq!(
+            lines.next().unwrap(),
+            "2026-10-13 08:00:00.000,25.5,3300"
+        );
+        // 第二行只有温度字段，电压列留空
+        assert_eq!(lines.next().unwrap(), "2026-10-13 08:00:01.000,26,");
+        assert!(lines.next().is_none());
+
+        let dir = std::env::temp_dir().join(format!("z_com_csv_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plot.csv");
+        std::fs::write(&path, &csv).unwrap();
+        let history = parse_csv_file(&path).unwrap();
+        assert_eq!(history.data.date, Some(date));
+        assert_eq!(history.data.series["温度"], vec![[28800.0, 25.5], [28801.0, 26.0]]);
+        assert_eq!(history.data.series["电压"], vec![[28800.0, 3300.0]]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn csv_import_rejects_bad_header_and_empty_dataset() {
+        let dir = std::env::temp_dir().join(format!("z_com_csv_bad_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad_header = dir.join("bad_header.csv");
+        std::fs::write(&bad_header, "温度,电压\n25,3300\n").unwrap();
+        assert!(parse_csv_file(&bad_header).is_err());
+        let empty = dir.join("empty.csv");
+        std::fs::write(&empty, "time,温度\n").unwrap();
+        assert!(parse_csv_file(&empty).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
