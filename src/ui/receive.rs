@@ -12,7 +12,7 @@ struct Position {
 const LINE_HEIGHT: f32 = 18.0;
 const SELECTION: Color32 = Color32::from_rgb(190, 220, 255);
 
-/// 一条数据一行，长行通过水平滚动查看，滚动位置与全局行号直接对应。
+/// 一条数据排版后的前缀与正文；正文按剩余宽度自动换行，续行与正文列对齐。
 struct LineLayout {
     prefix: Arc<egui::Galley>,
     body: Arc<egui::Galley>,
@@ -22,14 +22,16 @@ struct LineLayout {
     prefix_chars: usize,
 }
 
+const MIN_BODY_WIDTH: f32 = 40.0;
+
 impl LineLayout {
-    fn width(&self) -> f32 {
-        self.indent + self.body.size().x + 1.0
+    fn height(&self) -> f32 {
+        self.body.size().y.max(LINE_HEIGHT)
     }
 
     /// 行内坐标对应的字符位置（前缀与正文连续编号，与 `Line::plain` 一致）
     fn character_at(&self, position: egui::Vec2) -> usize {
-        if position.x < self.indent {
+        if position.x < self.indent && position.y < LINE_HEIGHT {
             self.prefix.cursor_from_pos(position).ccursor.index
         } else {
             self.prefix_chars
@@ -93,7 +95,6 @@ pub(crate) struct ReceiveView {
     dragging: bool,
     focused: bool,
     scroll_offset: egui::Vec2,
-    content_width: f32,
     reset_scroll: bool,
     copy_error: Option<String>,
 }
@@ -197,7 +198,7 @@ impl ReceiveView {
         Some((anchor.min(cursor), anchor.max(cursor)))
     }
 
-    fn line_layout(ui: &egui::Ui, line: &Line, ansi: bool) -> LineLayout {
+    fn line_layout(ui: &egui::Ui, line: &Line, ansi: bool, width: f32) -> LineLayout {
         let parts = crate::ui::terminal::layout_parts(line, ansi);
         let shape = |mut job: egui::text::LayoutJob, max_width: f32| {
             job.wrap.max_width = max_width;
@@ -205,14 +206,37 @@ impl ReceiveView {
         };
         let prefix = shape(parts.prefix, f32::INFINITY);
         let indent = prefix.size().x;
+        let body_width = (width - indent).max(MIN_BODY_WIDTH);
         LineLayout {
             prefix_chars: prefix.text().chars().count(),
             prefix_bold: shape(parts.prefix_bold, f32::INFINITY),
-            body: shape(parts.body, f32::INFINITY),
-            body_bold: shape(parts.body_bold, f32::INFINITY),
+            body: shape(parts.body, body_width),
+            body_bold: shape(parts.body_bold, body_width),
             prefix,
             indent,
         }
+    }
+
+    /// 滚动范围按每条记录一行计算；底部偏移由末尾记录换行后的实际高度决定，使最后一条完整显示。
+    fn bottom_offset(
+        ui: &egui::Ui,
+        lines: &mut ReceiveBuffer,
+        width: f32,
+        view_height: f32,
+        ansi: bool,
+    ) -> f32 {
+        let mut below = 0.0;
+        for index in (0..lines.len()).rev() {
+            let Some(line) = lines.line(index) else {
+                break;
+            };
+            let height = Self::line_layout(ui, &line, ansi, width).height();
+            below += height;
+            if below >= view_height {
+                return index as f32 * LINE_HEIGHT + (below - view_height) / height * LINE_HEIGHT;
+            }
+        }
+        0.0
     }
 
     pub fn ui(
@@ -226,10 +250,11 @@ impl ReceiveView {
         let mut clear = false;
         let viewport = ui.available_rect_before_wrap();
         let width = ui.available_width().max(40.0);
-        let view_height = ui.available_height() - ui.spacing().scroll.allocated_width();
-        // 每条缓存记录按一行计算总高度；旧行按需从文件读回，视口外不会进入内存。
-        let total = lines.len() as f32 * LINE_HEIGHT;
-        let max_offset = (total - view_height).max(0.0);
+        let view_height =
+            (ui.available_height() - ui.spacing().scroll.allocated_width()).max(LINE_HEIGHT);
+        // 旧行按需从文件读回，视口外不会进入内存；不保存行高列表。
+        let bottom = Self::bottom_offset(ui, lines, width, view_height, *ansi);
+        let total = bottom + view_height;
         // 刚勾选或有新数据到达时贴底；其余时候不指定偏移，用户可以自由滚动查看历史。
         // 拖选中时保持位置，待松开后再贴底
         let end = lines.len();
@@ -248,37 +273,36 @@ impl ReceiveView {
             egui::scroll_area::State::default().store(&context, id);
             self.reset_scroll = false;
         }
-        let mut area = egui::ScrollArea::both()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(salt)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .scroll_offset(self.scroll_offset)
             .auto_shrink([false, false]);
         if follow && self.pin_to_bottom {
-            area = area.vertical_scroll_offset(max_offset);
+            area = area.vertical_scroll_offset(bottom);
             self.pin_to_bottom = false;
         }
         let output = area.show_viewport(ui, |ui, visible| {
             let origin = ui.max_rect().min;
             let pointer = context.input(|input| input.pointer.interact_pos());
-            let first = (visible.top() / LINE_HEIGHT).floor().max(0.0) as u64;
-            let last = (visible.bottom() / LINE_HEIGHT).ceil() as u64;
-            for index in first..last.min(lines.len()) {
-                let top = index as f32 * LINE_HEIGHT;
-                let bottom = top + LINE_HEIGHT;
-                if bottom < visible.top() {
-                    continue;
-                }
-                if top > visible.bottom() {
-                    break;
-                }
+            let logical = visible.top().clamp(0.0, bottom);
+            let fraction = (logical / LINE_HEIGHT).fract();
+            let count = lines.len();
+            let mut index = (logical / LINE_HEIGHT).floor() as u64;
+            // 视口顶部落在第一条记录的部分高度内，之后的记录紧接其后向下堆叠
+            let mut top = f32::NAN;
+            while index < count && (top.is_nan() || top < visible.bottom()) {
                 let Some(line) = lines.line(index) else {
-                    continue;
+                    break;
                 };
-                let layout = Self::line_layout(ui, &line, *ansi);
-                self.content_width = self.content_width.max(layout.width());
+                let layout = Self::line_layout(ui, &line, *ansi, width);
+                let height = layout.height();
+                if top.is_nan() {
+                    top = logical - fraction * height;
+                }
                 let rect = egui::Rect::from_min_size(
                     origin + egui::vec2(0.0, top),
-                    egui::vec2(width.max(self.content_width), LINE_HEIGHT),
+                    egui::vec2(width, height),
                 );
                 let line_number = index;
                 let response =
@@ -341,8 +365,10 @@ impl ReceiveView {
                         ui.close_menu();
                     }
                 });
+                top += height;
+                index += 1;
             }
-            ui.set_min_size(egui::vec2(width.max(self.content_width), total));
+            ui.set_min_size(egui::vec2(width, total));
             if self.dragging {
                 if let Some(pointer) = pointer {
                     if pointer.y < viewport.top() {
@@ -464,7 +490,7 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
-                        let layout = ReceiveView::line_layout(ui, &lines.line(0).unwrap(), false);
+                        let layout = ReceiveView::line_layout(ui, &lines.line(0).unwrap(), false, 600.0);
                         press_x = layout.body.rows[0].x_offset(3) + 2.0;
                     });
             },
@@ -497,6 +523,23 @@ mod tests {
         frame(pointer(vec![egui::Event::PointerMoved(dragged + egui::vec2(10.0, 0.0))]));
         frame(pointer(vec![button(dragged, false)]));
         assert_eq!(view.anchor.map(|position| position.character), Some(3));
+    }
+
+    #[test]
+    fn pinned_bottom_lands_inside_wrapped_record() {
+        let ctx = egui::Context::default();
+        let mut view = ReceiveView::default();
+        let mut lines = ReceiveBuffer::default();
+        for index in 0..200 {
+            lines.push(Line::data(&format!("row {index}"))).unwrap();
+        }
+        lines.push(Line::data(&"长行内容".repeat(600))).unwrap();
+        lines.push(Line::data("tail")).unwrap();
+        for _ in 0..3 {
+            frame(&ctx, &mut view, &mut lines, true);
+        }
+        let offset = view.scroll_offset.y;
+        assert!(offset >= 200.0 * LINE_HEIGHT && offset < 201.0 * LINE_HEIGHT, "offset {offset}");
     }
 
     #[test]
