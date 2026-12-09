@@ -8,6 +8,8 @@ Z_COM 是基于 Rust、egui / eframe 的原生跨平台通信工具，支持串�
 - TCP/UDP Client、Server 通信
 - SEGGER J-Link 与 probe-rs 双 RTT 后端
 - HEX、ASCII、HEX+ASCII 与 ANSI 颜色显示
+- 接收长行自动换行，旧报文写入临时磁盘缓存，可滚动查看完整历史
+- 按规则提取数值并显示曲线与统计表格，支持导入日志及导入、导出 CSV
 - 普通发送、自动发送和扩展发送（间隔支持 0 毫秒到约 49.7 天，可输入 1.5s、10m、2h 等时长）
 - 按日期自动记录通信日志
 - 单可执行文件发布，首次运行后在程序同级目录创建配置、日志和多实例数据
@@ -48,8 +50,8 @@ cargo xtask pack-win
 cargo xtask pack-release
 ```
 
-Release 必须分别在 Windows x86_64 和 Linux x86_64 的同一工作区执行一次
-`cargo xtask pack-release`。第二个平台完成后脚本自动生成包含两个平台大小和 SHA-256 的
+在 Windows x86_64 和 Linux x86_64 分别用同一份源码执行 `cargo xtask pack-release`，
+将产物归集到同一 `dist` 目录。两个平台产物及源码指纹匹配后，脚本自动生成包含文件大小和 SHA-256 的
 `release-manifest.json`，整个过程不需要手动复制文件。详细说明见
 [开发、检查与打包](docs/development.md)。
 

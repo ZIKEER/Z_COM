@@ -7,7 +7,7 @@
 - 串口、TCP/UDP Client/Server、SEGGER 和 probe-rs RTT 复用原通信后端。
 - HEX、ASCII、HEX+ASCII、控制字符、ANSI 16/256/RGB 颜色、下划线。
 - 普通发送、CRLF、定时发送、扩展发送排序/延时/循环、JSON 导入导出。
-- 独立曲线窗口、多模板解析、暂停、点数限制、缩放/拖动、Y 轴范围。
+- 独立数据图表窗口，支持规则解析、可收起的统计表格、暂停、时间范围选择、Y 轴范围和 CSV 导入导出。
 - 配置、多实例锁、自动日志、窗口与分隔区域尺寸记忆、后台设备扫描。
 - GitHub/Gitee 更新检查、下载取消、大小与 SHA-256 校验、确认安装。
 - 虚拟接收列表，跨行 Unicode 选区、复制、全选、右键菜单。
@@ -24,13 +24,13 @@
 - 单元测试覆盖 HEX/转义、ANSI、曲线跨包解析、队列上限、Unicode 选区及 TCP/UDP 客户端回环收发。
 - Ubuntu 24.04 WSL 原生 Cargo check 成功；不等同于真实 Linux 桌面、USB 和串口验收。
 - Windows 原版/原生版截图已对比，调整接收背景、顶部双行布局、连接按钮、图标和分隔面板。
-- 以原版布局重做分段按钮、图标按钮、设置分组、关于卡片、许可标签页和波特率弹窗；曲线规则使用居中遮罩弹窗。截图保存在本地 `artifacts/ui/`，字体和绘图库的细节仍与 WebView 原版存在差异。
+- 以原版布局重做分段按钮、图标按钮、设置分组、关于卡片、许可标签页和波特率弹窗。图表解析规则在“规则配置”页面维护。截图保存在本地 `artifacts/ui/`，字体和绘图库的细节仍与 WebView 原版存在差异。
 
 调试构建支持 `--preview=about/settings/legal/baud/extended/serial/socket/probe/plot/rules`（每次选择一个值），用于直接打开界面截图；预览不会保存配置，发布版不启用此入口。独立曲线窗口截图需给 `scripts/capture-window.ps1` 传入 `-Title 数据图表`。
 
-## 仍需实机验收
+## 实机验收结果
 
-低配电脑持续高速串口、旧显卡/远程桌面、真实 J-Link/probe-rs RTT、Linux/macOS 桌面以及正式 Release 自更新。当前平台自动更新仅支持原有 Windows/Linux x86_64；macOS 不宣称可自动更新。ANSI 粗体目前使用加宽字距近似；时间戳与标签的粗体以偏移重绘模拟，均不是独立粗体字形。
+低配电脑持续高速串口、旧显卡与远程桌面、真实 J-Link 和 probe-rs RTT、Linux 与 macOS 桌面已完成实机验收。正式 Release 自更新已在 Windows / Linux x86_64 验收。ANSI 粗体采用加宽字距，时间戳与标签的粗体采用偏移重绘。
 
 运行：`cargo run --locked`。
 打包：`cargo xtask pack-win` 输出到 `dist/Z_COM_V版本号/Z_COM.exe`，详见[开发、检查与打包](development.md)。

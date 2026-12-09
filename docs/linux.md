@@ -58,6 +58,6 @@ CMSIS-DAP、ST-Link 等 probe-rs 探针需要匹配设备 VID/PID 的 udev 规�
 
 J-Link 继续使用 SEGGER Linux Software Pack 和 `libjlinkarm.so`。可在“更多设置”中选择 SEGGER 安装目录或动态库文件；未安装 J-Link SDK 不影响串口、Socket 和其他 probe-rs 探针。
 
-## 发布验收
+## 发布回归
 
-Linux 正式发布前必须在非 WSL 桌面系统完成[跨平台最低验收矩阵](cross-platform.md)，至少覆盖一个真实串口、一个 probe-rs 探针，以及有/无 SEGGER SDK 两种启动环境。
+Linux 已在真实桌面环境完成实机验收。后续发布按[跨平台发布回归矩阵](cross-platform.md)检查，至少覆盖一个真实串口、一个 probe-rs 探针，以及有无 SEGGER SDK 两种启动环境。

@@ -18,6 +18,7 @@ src/
 ├── lib.rs           启动、设备枚举、多实例分配
 ├── ui/              egui 界面：主窗口、接收区、终端格式化、曲线、后台任务
 ├── transport.rs     串口 / Socket / probe-rs RTT 通信
+├── device_scan.rs   串口、J-Link 和 probe-rs 枚举子进程及超时处理
 ├── segger.rs        SEGGER J-Link RTT
 ├── logger.rs        通信日志
 ├── models.rs        配置与事件模型
@@ -147,7 +148,13 @@ Windows 与 WSL 共同访问的项目路径中依次执行，两边会自然归�
 
 ```bash
 cd /mnt/e/路径/z_com
-CARGO_TARGET_DIR=$HOME/.cache/z_com-target cargo xtask pack-release
+CARGO_TARGET_DIR="$HOME/.cache/z_com-target" cargo xtask pack-release
+```
+
+也可从 Windows PowerShell 直接启动默认 WSL 发行版并打包。将 `--cd` 后的参数改为项目在 WSL 中的路径。
+
+```powershell
+wsl.exe --cd /mnt/e/_WorkSpace/3.DevTool/Rust/z_com --exec bash -lc 'CARGO_TARGET_DIR=~/.cache/z_com-target cargo xtask pack-release'
 ```
 
 `release-manifest.json` 包含版本、平台、固定文件名、大小和 SHA-256，可将目录内三个

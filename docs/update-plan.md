@@ -91,7 +91,7 @@ Release tag 使用 `v主版本.次版本.修订版本`。运行时版本以 `env
 7. 新程序启动失败或替换失败时恢复 `.bak`。
 8. 新程序成功启动后清理 `.bak`、`.update/` 和临时 updater。
 
-更新进程的错误写入 `.update/update-error.log`。下次启动时 About 和主界面显示错误，旧版本仍可继续使用。
+更新进程的错误写入 `.update/update-error.log`。下次启动时，程序将上次更新失败的原因写入接收区。
 
 ## 模块边界
 
@@ -105,13 +105,13 @@ src/update_apply.rs      更新模式、备份、替换、回滚、重启和清�
 
 - GitHub、Gitee 当前公开 `latest release` API 和 `release-manifest.json` 在线解析。
 - 两个来源的版本、文件名、大小和 SHA-256 一致性判断。
-- 21 项常规 Rust 测试和 1 项默认忽略的双源在线测试。
+- Rust 常规测试，另有双源在线测试可手动运行。
 - Windows 隔离目录中的 updater 备份、替换、新程序启动和清理流程。
 
-## 待验收
+## 实机验收与回归范围
 
-- 历史记录：Windows 已完成 `0.1.4` 到 `0.1.5` 的真实跨版本下载、替换和重启；
-  当前发布版本仍需按下列场景回归，Linux 仍需完成真实升级验收。
-- Windows/Linux 分别验证单源不可用、双源不可用、取消、断网、只读目录、其他实例和文件被占用。
-- Linux 验证执行权限、Wayland/X11 重启和真实绿色版目录。
-- Windows 验证 Defender/杀毒软件、不同目录权限和快捷方式启动场景。
+Windows / Linux 已通过真实跨版本下载、替换、重启和失败回滚验收。后续发布沿用以下回归范围。
+
+- Windows / Linux 的单源或双源不可用、取消、断网、只读目录、其他实例和文件占用场景。
+- Linux 的执行权限、Wayland / X11 重启和绿色版目录。
+- Windows 的 Defender 或其他杀毒软件、不同目录权限和快捷方式启动场景。

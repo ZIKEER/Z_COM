@@ -23,13 +23,15 @@ Z_COM 不提供 RTT 起始地址或扫描范围设置。J-Link 由 SEGGER SDK �
 5. **复位时序不同**：J-Link 使用 SEGGER SDK reset；其他探针使用 probe-rs target sequence。
 6. **J-Link SDK 由用户安装**：绿色版不分发 SEGGER 动态库。未安装 SDK 不影响其他通信后端，可在“更多设置”选择安装目录或动态库，也支持 `JLINK_PATH`。
 7. **当前只使用通道 0**：仅收发 Up/Down channel 0。
-8. **并行调试需要实机验收**：SEGGER 后端不主动锁住其他进程；烧录或复位导致 RTT 暂时消失时会持续恢复，Keil Halt 不视为断线。
+8. **并行调试**：SEGGER 后端不主动锁住其他进程；烧录或复位导致 RTT 暂时消失时会持续恢复，Keil Halt 不视为断线。
 
 ## 自定义目标
 
 CMSIS-DAP、ST-Link 等 probe-rs 后端可以从 `config/probe_rs_targets/*.yaml` 加载额外目标，详见[自定义 probe-rs MCU](custom-probe-rs-targets.md)。
 
-## 硬件验收
+## 硬件回归
+
+J-Link 和 probe-rs RTT 已通过实机验收。更换探针或目标板时可按以下场景回归。
 
 - 选择一块主力 J-Link 和一块 CMSIS-DAP 或 ST-Link 板卡。
 - 覆盖冷启动、运行中连接、连接后复位、目标睡眠恢复、连续大数据上行和下行缓冲区满。

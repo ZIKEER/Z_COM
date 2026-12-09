@@ -21,18 +21,16 @@
 
 ## 当前验证状态
 
-以下旧版验收记录不代表此 egui 分支已完成 Linux/macOS 验收。原生分支的本次验证记录见 [重构验收](native-refactor.md)。
+Windows / Linux 已通过实机验收。原生界面和 RTT 的验证范围见 [重构验收](native-refactor.md)。
 
-- Windows 开发、前端检查、前端构建、Rust 测试和单文件绿色版打包已通过。
-- Ubuntu 24.04 WSL2 原生依赖安装、前端检查、前端构建、Rust 测试和 release 打包已通过。
-- 当前 Rust 测试基线为 21 项通过，另有 1 项需要访问 GitHub/Gitee 的在线测试默认忽略。
+- Windows 和 Ubuntu 24.04 WSL2 的 Rust 构建、测试和单文件绿色版打包已通过。
 - Apache-2.0 许可证、NOTICE 和第三方声明已内嵌，Windows/Linux 主程序均不依赖外置法律文本。
 - WSLg 软件渲染模式下完成启动存活测试，产物依赖无缺失。
 - Windows 已完成隔离目录中的 updater 备份、替换、启动和清理集成测试。
-- WSL 不能代替真实 Linux 桌面、串口、USB 探针和 SEGGER SDK 硬件验收。
-- Windows/Linux 仍需使用后续真实 Release 完成跨版本下载和自替换验收。
+- Linux 已完成真实桌面、串口、USB 探针和 SEGGER SDK 验收。
+- Windows / Linux 已完成真实 Release 的跨版本下载和自替换验收。
 
-## 最低验收矩阵
+## 发布回归矩阵
 
 ### 两个平台通用
 
