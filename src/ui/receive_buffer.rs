@@ -1,5 +1,5 @@
 //! Bounded recent receive history with a disk index for older lines.
-use super::terminal::Line;
+use super::terminal::{Line, event_line};
 use std::{
     collections::VecDeque,
     fs::{self, File, OpenOptions},
@@ -97,6 +97,7 @@ pub(crate) struct ReceiveBuffer {
     disk: Option<DiskHistory>,
     limit: usize,
     error: Option<String>,
+    cache_error: Option<(String, Line)>,
 }
 
 impl Default for ReceiveBuffer {
@@ -108,6 +109,7 @@ impl Default for ReceiveBuffer {
             disk: None,
             limit: MEMORY_LIMIT,
             error: None,
+            cache_error: None,
         }
     }
 }
@@ -131,10 +133,25 @@ impl ReceiveBuffer {
         self.recent = VecDeque::new();
         self.resident_bytes = 0;
         self.first_recent = 0;
+        self.cache_error = None;
     }
 
     pub fn len(&self) -> u64 {
-        self.first_recent + self.recent.len() as u64
+        self.first_recent + self.recent.len() as u64 + u64::from(self.cache_error.is_some())
+    }
+
+    pub fn show_cache_error(&mut self, message: String) -> bool {
+        if self
+            .cache_error
+            .as_ref()
+            .is_some_and(|(last, _)| last == &message)
+        {
+            return false;
+        }
+        let timestamp = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
+        let line = event_line(&timestamp, "error", &message);
+        self.cache_error = Some((message, line));
+        true
     }
 
     fn disk(&mut self) -> io::Result<&mut DiskHistory> {
@@ -190,6 +207,9 @@ impl ReceiveBuffer {
     pub fn line(&mut self, index: u64) -> Option<Line> {
         if index >= self.len() {
             return None;
+        }
+        if index == self.first_recent + self.recent.len() as u64 {
+            return self.cache_error.as_ref().map(|(_, line)| line.clone());
         }
         let result = if index < self.first_recent {
             self.disk.as_mut().unwrap().line(index)
@@ -294,9 +314,15 @@ mod tests {
         let disk = buffer.disk().unwrap();
         // Replace only the writer handle with a read-only handle to provoke an I/O failure.
         disk.data = File::open(disk.directory.join("data")).unwrap();
-        assert!(buffer.push(Line::data(&"x".repeat(128))).is_err());
-        assert_eq!(buffer.len(), 1);
+        let error = buffer.push(Line::data(&"x".repeat(128))).unwrap_err();
+        let message = format!("写入接收缓存失败：{error}");
+        assert!(buffer.show_cache_error(message.clone()));
+        assert!(!buffer.show_cache_error(message.clone()));
+        assert_eq!(buffer.len(), 2);
         assert_eq!(buffer.line(0).unwrap().plain(), "first");
+        assert!(buffer.line(1).unwrap().plain().ends_with(&message));
+        buffer.clear();
+        assert_eq!(buffer.len(), 0);
     }
 
     #[test]

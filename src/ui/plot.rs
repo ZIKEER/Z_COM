@@ -910,9 +910,6 @@ impl NativePlot {
                 super::app::check(ui, &mut self.follow, "跟随最新")
                     .on_hover_text("窗口右端对齐最新数据；拖动曲线或时间轴后自动关闭");
             }
-            if !self.notice.is_empty() {
-                ui.colored_label(Color32::from_rgb(0xb4, 0x23, 0x18), &self.notice);
-            }
         });
         // 未在编辑时，输入框始终显示当前范围
         for (draft, id, value) in [
@@ -926,6 +923,9 @@ impl NativePlot {
     }
 
     fn status_ui(&self, ui: &mut egui::Ui) {
+        if !self.notice.is_empty() {
+            ui.colored_label(Color32::from_rgb(0xb4, 0x23, 0x18), &self.notice);
+        }
         ui.horizontal(|ui| {
             let data = self.active();
             let points: usize = data.series.values().map(Vec::len).sum();

@@ -84,7 +84,6 @@ struct App {
     sent: u64,
     received: u64,
     status: String,
-    error: String,
     settings_open: bool,
     draft: AppConfig,
     about_open: bool,
@@ -220,7 +219,6 @@ impl App {
             sent: 0,
             received: 0,
             status: "未连接".into(),
-            error: String::new(),
             settings_open: false,
             about_open: false,
             crlf: false,
@@ -243,7 +241,10 @@ impl App {
                 )));
         }
         app.refresh_devices(&cc.egui_ctx);
-        app.error = crate::update_apply::take_startup_error();
+        let startup_error = crate::update_apply::take_startup_error();
+        if !startup_error.is_empty() {
+            app.report_error(startup_error);
+        }
         app.plot.rules_path = app.directory.join("plot-rules.json");
         let legacy =
             std::fs::read_to_string(app.directory.join("plot-template.txt")).unwrap_or_default();
@@ -395,7 +396,7 @@ impl App {
         let baud = match self.config.baudrate.parse::<u32>() {
             Ok(baud) if (1..=10_000_000).contains(&baud) => baud,
             _ => {
-                self.error = "波特率必须为 1 - 10000000".into();
+                self.report_error("波特率必须为 1 - 10000000");
                 return;
             }
         };
@@ -450,13 +451,13 @@ impl App {
                 self.connecting = Some(Instant::now());
                 self.status = "连接中".into();
             }
-            Err(error) => self.error = error,
+            Err(error) => self.report_error(error),
         }
     }
 
     fn send(&mut self, data: &str, hex: bool, escapes: bool, crlf: bool) {
         if !self.connected {
-            self.error = "请先建立连接".into();
+            self.report_error("请先建立连接");
             return;
         }
         match encode(data, hex, escapes, crlf).and_then(|bytes| {
@@ -467,17 +468,22 @@ impl App {
         }) {
             Ok(()) => {}
             Err(error) => {
-                self.error = error;
+                self.report_error(error);
                 self.auto_send = false;
                 self.batch.clear();
             }
         }
     }
 
+    fn report_error(&self, message: impl Into<String>) {
+        crate::transport::emit(&self.sink, "error", "system", Vec::new(), message);
+    }
+
     fn append(&mut self, lines: Vec<crate::ui::terminal::Line>) {
         for line in lines {
             if let Err(error) = self.receive.push(line) {
-                self.error = format!("写入接收缓存失败：{error}");
+                self.receive
+                    .show_cache_error(format!("写入接收缓存失败：{error}"));
                 break;
             }
         }
@@ -503,9 +509,6 @@ impl App {
                     self.auto_send = false;
                     self.batch.clear();
                     self.status = "已断开".into();
-                }
-                "error" => {
-                    self.error = event.message.clone();
                 }
                 _ => {}
             }
@@ -535,7 +538,10 @@ impl App {
             .received
             .saturating_sub(self.counter_baseline.received);
         if let Some(error) = self.events.take_error() {
-            self.error = error;
+            let timestamp = chrono::Local::now().format("%H:%M:%S%.3f").to_string();
+            self.append(vec![crate::ui::terminal::event_line(
+                &timestamp, "error", &error,
+            )]);
         }
     }
 
@@ -558,7 +564,7 @@ impl App {
             return;
         }
         if !self.connected {
-            self.error = "请先建立连接".into();
+            self.report_error("请先建立连接");
             return;
         }
         let mut items: Vec<_> = self
@@ -570,14 +576,14 @@ impl App {
             .collect();
         items.sort_by_key(|item| item.sort_order);
         if items.is_empty() {
-            self.error = "没有序号大于 0 的扩展发送条目".into();
+            self.report_error("没有序号大于 0 的扩展发送条目");
             return;
         }
         if items
             .windows(2)
             .any(|items| items[0].sort_order == items[1].sort_order)
         {
-            self.error = "发送序号重复".into();
+            self.report_error("发送序号重复");
             return;
         }
         if !self.extended.settings.multi_send {
@@ -1228,11 +1234,13 @@ impl App {
             self.sent = 0;
             self.received = 0;
         }
-        if let Some(error) = self.receive.take_error() {
-            self.error = error;
+        if let Some(error) = self.receive.take_error()
+            && self.receive.show_cache_error(error)
+        {
+            ui.ctx().request_repaint();
         }
         if let Some(error) = self.receive_view.take_error() {
-            self.error = error;
+            self.report_error(error);
         }
     }
 
@@ -2135,7 +2143,7 @@ impl App {
                                                     .disconnect();
                                                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                             }
-                                            Err(error) => self.error = error,
+                                            Err(error) => self.report_error(error),
                                         }
                                     }
                                 }
@@ -2232,7 +2240,7 @@ impl eframe::App for App {
             match result {
                 TaskResult::Saved(result) | TaskResult::Exported(result) => {
                     if let Err(error) = result {
-                        self.error = error;
+                        self.report_error(error);
                     }
                 }
                 TaskResult::Applied(result) => match result {
@@ -2251,7 +2259,7 @@ impl eframe::App for App {
                     }
                     Err(error) => {
                         self.live_baud_draft = self.config.baudrate.clone();
-                        self.error = error;
+                        self.report_error(error);
                     }
                 },
                 TaskResult::Sdk(result) => self.sdk_status = result.unwrap_or_else(|error| error),
@@ -2261,7 +2269,7 @@ impl eframe::App for App {
                         self.persist();
                     }
                     Ok(None) => {}
-                    Err(error) => self.error = error,
+                    Err(error) => self.report_error(error),
                 },
                 TaskResult::SdkPicked(path) => {
                     if let Some(path) = path {
@@ -2316,11 +2324,12 @@ impl eframe::App for App {
                 .unwrap_or_else(|error| error.into_inner())
                 .disconnect();
             self.connecting = None;
-            self.error = if self.config.transport_mode == "probe" {
-                "连接超时：调试探针无响应，可能正被其他程序（其他 Z_COM 实例、Keil、J-Link Commander 等）占用。串口等其他连接不受影响".into()
+            let error = if self.config.transport_mode == "probe" {
+                "连接超时：调试探针无响应，可能正被其他程序（其他 Z_COM 实例、Keil、J-Link Commander 等）占用。串口等其他连接不受影响"
             } else {
-                "连接超时".into()
+                "连接超时"
             };
+            self.report_error(error);
         }
         let before = (self.config.clone(), self.extended.clone());
         if self.auto_send && self.connected && Instant::now() >= self.next_auto {
@@ -2360,37 +2369,6 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(7, 5)),
             )
             .show(ctx, |ui| self.connection_ui(ui));
-        if !self.error.is_empty() {
-            egui::TopBottomPanel::top("error")
-                .frame(
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(0xf7, 0xe4, 0xe5))
-                        .inner_margin(egui::Margin::symmetric(9, 4)),
-                )
-                .show(ctx, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.set_min_height(21.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icon_button_sized(ui, "minus", "关闭", true, false, 22.0).clicked()
-                            {
-                                self.error.clear();
-                            }
-                            ui.with_layout(
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(&self.error)
-                                                .color(Color32::from_rgb(0x84, 0x2b, 0x32)),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
-                        });
-                    });
-                });
-        }
         egui::TopBottomPanel::bottom("status")
             .exact_height(25.0)
             .frame(
