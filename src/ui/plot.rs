@@ -1199,11 +1199,11 @@ impl NativePlot {
         if let Some(time) = self.cursor_time {
             let marker_x = response.transform.position_from_point_x(time.clamp(start, end));
             let painter = ui.painter().with_clip_rect(*response.transform.frame());
-            painter.vline(marker_x, response.transform.frame().y_range(), egui::Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xd4)));
+            painter.vline(marker_x, response.transform.frame().y_range(), egui::Stroke::new(1.0_f32, Color32::from_rgb(0x00, 0x78, 0xd4)));
             if let Some(y) = self.cursor_y {
                 let marker_y = response.transform.position_from_point_y(y);
                 if response.transform.frame().y_range().contains(marker_y) {
-                    painter.hline(response.transform.frame().x_range(), marker_y, egui::Stroke::new(1.0, Color32::from_rgb(0x00, 0x78, 0xd4)));
+                    painter.hline(response.transform.frame().x_range(), marker_y, egui::Stroke::new(1.0_f32, Color32::from_rgb(0x00, 0x78, 0xd4)));
                 }
             }
         }
@@ -1236,7 +1236,7 @@ impl NativePlot {
             painter.rect_stroke(
                 overlay,
                 3.0,
-                egui::Stroke::new(1.0, Color32::LIGHT_GRAY),
+                egui::Stroke::new(1.0_f32, Color32::LIGHT_GRAY),
                 egui::StrokeKind::Inside,
             );
             let painter = painter.with_clip_rect(overlay.shrink(2.0));
@@ -1322,7 +1322,7 @@ impl NativePlot {
             painter.vline(
                 x,
                 bar.y_range(),
-                egui::Stroke::new(1.0, Color32::from_rgb(0xe0, 0xe4, 0xe7)),
+                egui::Stroke::new(1.0_f32, Color32::from_rgb(0xe0, 0xe4, 0xe7)),
             );
             let align = match hour {
                 0 => egui::Align2::LEFT_TOP,
@@ -1357,7 +1357,7 @@ impl NativePlot {
         painter.rect_stroke(
             bar,
             2.0,
-            egui::Stroke::new(1.0, Color32::from_rgb(0xa9, 0xa9, 0xa9)),
+            egui::Stroke::new(1.0_f32, Color32::from_rgb(0xa9, 0xa9, 0xa9)),
             egui::StrokeKind::Inside,
         );
 
@@ -1480,7 +1480,7 @@ impl NativePlot {
                     ui.painter().hline(
                         rect.x_range(),
                         rect.bottom() - 0.5,
-                        egui::Stroke::new(1.0, line),
+                        egui::Stroke::new(1.0_f32, line),
                     );
                     rect
                 };
