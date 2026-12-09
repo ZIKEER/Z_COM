@@ -51,12 +51,15 @@ impl Parser {
             .map(str::trim)
             .filter(|line| !line.is_empty())
         {
+            let has_ignored_field = placeholder
+                .captures_iter(template)
+                .any(|capture| capture[1].trim() == "_");
             let mut pattern = String::new();
             let mut cursor = 0;
             let mut fields = Vec::new();
             for capture in placeholder.captures_iter(template) {
                 let entire = capture.get(0).unwrap();
-                pattern.push_str(&literal(&template[cursor..entire.start()]));
+                pattern.push_str(&literal(&template[cursor..entire.start()], has_ignored_field));
                 let name = capture[1].trim();
                 if name.is_empty() {
                     return Err("字段名不能为空".into());
@@ -76,6 +79,19 @@ impl Parser {
                         ));
                     }
                 };
+                let value_pattern = match kind {
+                    "hex0x" => "0[xX][0-9a-fA-F]+",
+                    "hex" => "0[xX][0-9a-fA-F]+|[0-9a-fA-F]+",
+                    "int" => "-?\\d+",
+                    _ => "-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?",
+                };
+                cursor = entire.end();
+                if name == "_" {
+                    pattern.push_str("(?:");
+                    pattern.push_str(value_pattern);
+                    pattern.push(')');
+                    continue;
+                }
                 let field = Field {
                     name: name.to_owned(),
                     hex: kind.starts_with("hex"),
@@ -88,17 +104,13 @@ impl Parser {
                     None => ordered.push(field.clone()),
                 }
                 fields.push(field);
-                pattern.push_str(match kind {
-                    "hex0x" => "(0[xX][0-9a-fA-F]+)",
-                    "hex" => "(0[xX][0-9a-fA-F]+|[0-9a-fA-F]+)",
-                    "int" => "(-?\\d+)",
-                    _ => "(-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)",
-                });
-                cursor = entire.end();
+                pattern.push('(');
+                pattern.push_str(value_pattern);
+                pattern.push(')');
             }
-            pattern.push_str(&literal(&template[cursor..]));
+            pattern.push_str(&literal(&template[cursor..], has_ignored_field));
             if fields.is_empty() {
-                return Err("模板中至少需要一个 {字段名} 占位符".into());
+                return Err("模板中至少需要一个用于输出的 {字段名} 占位符".into());
             }
             rules.push((
                 Regex::new(&pattern).map_err(|error| error.to_string())?,
@@ -956,6 +968,7 @@ impl NativePlot {
                 ui.heading("规则配置");
                 ui.label("每行一条历史规则；勾选后参与解析，关闭的规则继续保存在配置文件中。");
                 ui.label("类型可选 :int、:hex、:hex0x；单位写在最后，如 {温度:℃}、{电压:int:mV}。支持 \\r \\n 转义。");
+                ui.label("{_} 或 {_:int} 可匹配变化的数值，跳过该字段的输出。");
                 ui.label(
                     egui::RichText::new("示例：temp={温度:℃},voltage={电压:int:mV}\\r\\n")
                         .monospace()
@@ -1820,7 +1833,7 @@ fn with_unit(value: &str, unit: &str) -> String {
     }
 }
 
-fn literal(value: &str) -> String {
+fn literal(value: &str, same_line_spaces: bool) -> String {
     let value = value
         .replace("\\r\\n", "\n")
         .replace("\\r", "\n")
@@ -1835,7 +1848,11 @@ fn literal(value: &str) -> String {
             space = false;
         } else if character.is_whitespace() {
             if !space {
-                output.push_str("\\s*");
+                output.push_str(if same_line_spaces {
+                    r"[^\S\r\n]*"
+                } else {
+                    r"\s*"
+                });
             }
             space = true;
         } else {
@@ -1923,6 +1940,45 @@ mod tests {
         plot.consume(b"3,hex=0xFF\r\n", at("2026-10-13 10:00:01.500"));
         assert_eq!(plot.live.series["温度"][0], [36001.5, 123.0]);
         assert_eq!(plot.live.series["寄存器"][0][1], 255.0);
+    }
+
+    #[test]
+    fn matches_context_without_outputting_ignored_fields() {
+        let mut parser = Parser::compile(
+            r"fan_smoke_pwm={_:int} fan_smoke_rpm={转速:int:rpm} fan_smoke_current={_}mA\r\n",
+        )
+        .unwrap();
+        assert_eq!(parser.fields.len(), 1);
+        let mut values = Vec::new();
+        let mut emit = |field: &Field, value| {
+            assert_eq!(field.name, "转速");
+            assert_eq!(field.unit, "rpm");
+            values.push(value);
+        };
+        assert_eq!(parser.feed(b"fan_smoke_rpm=9999\r\n", &mut emit), 0);
+        assert_eq!(
+            parser.feed(
+                b"fan_smoke_pwm=1000\r\nfan_smoke_rpm=9998 fan_smoke_current=202.9mA\r\n",
+                &mut emit,
+            ),
+            0
+        );
+        assert_eq!(
+            parser.feed(b"fan_smoke_pwm=1000 fan_smoke_rpm=35", &mut emit),
+            0
+        );
+        assert_eq!(
+            parser.feed(b"89 fan_smoke_current=202.9mA\r\n", &mut emit),
+            1
+        );
+        assert_eq!(
+            parser.feed(
+                b"fan_smoke_pwm=1200\tfan_smoke_rpm=3601 fan_smoke_current=198.3mA\r\n",
+                &mut emit,
+            ),
+            1
+        );
+        assert_eq!(values, [3589.0, 3601.0]);
     }
 
     #[test]
