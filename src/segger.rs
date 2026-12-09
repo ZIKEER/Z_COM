@@ -3,7 +3,7 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
     path::PathBuf,
     ptr,
-    sync::{Mutex, OnceLock, TryLockError},
+    sync::{Mutex, MutexGuard, OnceLock, TryLockError},
     thread,
     time::{Duration, Instant},
 };
@@ -370,17 +370,23 @@ impl Drop for JLinkSession {
     }
 }
 
-pub(crate) fn list_devices(configured_path: &str) -> Result<Vec<DeviceEntry>, String> {
+pub(crate) fn lock_for_scan() -> Result<MutexGuard<'static, ()>, String> {
     let access = JLINK_ACCESS.get_or_init(|| Mutex::new(()));
-    let _guard = match access.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::WouldBlock) => return Ok(Vec::new()),
-        Err(TryLockError::Poisoned(error)) => error.into_inner(),
-    };
+    match access.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::WouldBlock) => Err("J-Link 正在被当前程序使用，请在断开后重试".into()),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+    }
+}
+
+pub(crate) fn list_devices(configured_path: &str) -> Result<Vec<DeviceEntry>, String> {
     let api = JLinkLibrary::load(configured_path)?;
     let count = unsafe { (api.emu_get_list)(JLINK_HOST_USB, ptr::null_mut(), 0) };
     if count < 0 {
         return Err(format!("枚举 J-Link 失败，错误码 {count}"));
+    }
+    if count == 0 {
+        return Ok(Vec::new());
     }
     let mut entries = vec![JLinkConnectInfo::default(); count as usize];
     let found = unsafe { (api.emu_get_list)(JLINK_HOST_USB, entries.as_mut_ptr(), count) };

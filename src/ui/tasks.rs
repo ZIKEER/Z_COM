@@ -1,5 +1,5 @@
 use crate::{
-    models::{AppConfig, DeviceEntry, ExtendedSendConfig, SerialSettings},
+    models::{AppConfig, ExtendedSendConfig, SerialSettings},
     storage,
     transport::TransportManager,
 };
@@ -9,7 +9,6 @@ use std::{
 };
 
 pub(crate) enum Task {
-    Scan(AppConfig, PathBuf),
     Save(PathBuf, AppConfig, ExtendedSendConfig),
     Apply(AppConfig, bool),
     CheckSdk(String),
@@ -19,7 +18,6 @@ pub(crate) enum Task {
 }
 
 pub(crate) enum TaskResult {
-    Scanned(Vec<DeviceEntry>, Vec<String>, Vec<String>, Vec<String>),
     Saved(Result<(), String>),
     Applied(Result<AppConfig, String>),
     Sdk(Result<String, String>),
@@ -42,28 +40,6 @@ impl Tasks {
             .spawn(move || {
                 while let Ok(task) = commands.recv() {
                     let result = match task {
-                        Task::Scan(config, directory) => {
-                            // 捕获 panic，避免后台线程退出后 scanning 永久卡住、刷新失效
-                            let (devices, mut warnings) =
-                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    crate::collect_devices(
-                                        config.support_probes,
-                                        config.show_generic_jtag_adapters,
-                                        &config.jlink_sdk_path,
-                                    )
-                                }))
-                                .unwrap_or_else(|_| {
-                                    (Vec::new(), vec!["扫描设备时发生内部错误，请重试".into()])
-                                });
-                            let targets = crate::transport::list_custom_probe_targets(
-                                &directory.join("probe_rs_targets"),
-                            )
-                            .unwrap_or_else(|error| {
-                                warnings.push(error);
-                                Vec::new()
-                            });
-                            TaskResult::Scanned(devices, warnings, targets, ipv4_addresses())
-                        }
                         Task::Save(directory, config, extended) => TaskResult::Saved(
                             storage::save_config(&directory, &config)
                                 .and_then(|_| storage::save_extended(&directory, &extended))
@@ -150,21 +126,4 @@ impl Tasks {
     pub fn send(&self, task: Task) {
         let _ = self.sender.send(task);
     }
-}
-
-fn ipv4_addresses() -> Vec<String> {
-    let mut addresses = vec!["0.0.0.0".into(), "127.0.0.1".into()];
-    if let Ok(interfaces) = if_addrs::get_if_addrs() {
-        addresses.extend(
-            interfaces
-                .into_iter()
-                .filter_map(|interface| match interface.addr {
-                    if_addrs::IfAddr::V4(address) => Some(address.ip.to_string()),
-                    _ => None,
-                }),
-        );
-    }
-    addresses.sort();
-    addresses.dedup();
-    addresses
 }

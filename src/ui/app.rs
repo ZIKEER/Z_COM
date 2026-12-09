@@ -1,4 +1,5 @@
 use crate::{
+    device_scan::{self, ScanData, ScanFeedback, ScanResult, Source},
     event_sink::EventSink,
     logger::Logger,
     models::{AppConfig, ConnectRequest, DeviceEntry, ExtendedSendConfig, ExtendedSendItem},
@@ -65,14 +66,16 @@ struct App {
     transport: Arc<Mutex<TransportManager>>,
     events: crate::ui::events::Inbox,
     tasks: Tasks,
-    scanning: bool,
+    scan_results: Option<crossbeam_channel::Receiver<ScanResult>>,
+    scan_again: bool,
+    scan_feedback: [ScanFeedback; 4],
     targets: Vec<String>,
     addresses: Vec<String>,
     sdk_status: String,
     live_baud_draft: String,
     counter_baseline: crate::ui::events::Counters,
     sink: EventSink,
-    devices: Vec<DeviceEntry>,
+    devices: [Vec<DeviceEntry>; 3],
     receive: crate::ui::receive_buffer::ReceiveBuffer,
     receive_view: crate::ui::receive::ReceiveView,
     send_text: String,
@@ -183,9 +186,11 @@ impl App {
             extended_help: false,
             baud_error: String::new(),
             tasks,
-            scanning: false,
+            scan_results: None,
+            scan_again: false,
+            scan_feedback: Default::default(),
             targets: Vec::new(),
-            addresses: Vec::new(),
+            addresses: vec!["0.0.0.0".into(), "127.0.0.1".into()],
             sdk_status: String::new(),
             live_baud_draft: config.baudrate.clone(),
             counter_baseline: Default::default(),
@@ -206,7 +211,7 @@ impl App {
             transport,
             events,
             sink,
-            devices: Vec::new(),
+            devices: Default::default(),
             receive: Default::default(),
             receive_view: Default::default(),
             send_text: String::new(),
@@ -237,7 +242,7 @@ impl App {
                     app.instance.as_ref().unwrap().id
                 )));
         }
-        app.refresh_devices();
+        app.refresh_devices(&cc.egui_ctx);
         app.error = crate::update_apply::take_startup_error();
         app.plot.rules_path = app.directory.join("plot-rules.json");
         let legacy =
@@ -305,13 +310,77 @@ impl App {
         Ok(app)
     }
 
-    fn refresh_devices(&mut self) {
-        if self.scanning {
+    fn refresh_devices(&mut self, ctx: &egui::Context) {
+        if self.scan_results.is_some() {
+            self.scan_again = true;
             return;
         }
-        self.scanning = true;
-        self.tasks
-            .send(Task::Scan(self.config.clone(), self.directory.clone()));
+        self.scan_feedback = Default::default();
+        self.scan_results = Some(device_scan::start(ctx, &self.config, &self.directory));
+        ctx.request_repaint();
+    }
+
+    fn poll_device_scan(&mut self, ctx: &egui::Context) {
+        use crossbeam_channel::TryRecvError;
+
+        while let Some(results) = &self.scan_results {
+            match results.try_recv() {
+                Ok((source, result)) => {
+                    let feedback = match result {
+                        Ok(ScanData::Devices(devices)) => {
+                            let count = devices.len();
+                            if matches!(source, Source::Serial)
+                                && self.config.port.is_empty()
+                                && let Some(first) = devices.first()
+                            {
+                                self.config.port = first.id.clone();
+                                self.dirty = Some(Instant::now());
+                            }
+                            self.devices[source as usize] = devices;
+                            Ok(format!("找到 {count} 个设备"))
+                        }
+                        Ok(ScanData::Environment { targets, addresses }) => {
+                            let mut errors = Vec::new();
+                            match targets {
+                                Ok(targets) => self.targets = targets,
+                                Err(error) => errors.push(error),
+                            }
+                            match addresses {
+                                Ok(addresses) => self.addresses = addresses,
+                                Err(error) => errors.push(error),
+                            }
+                            if errors.is_empty() {
+                                Ok("已更新".into())
+                            } else {
+                                Err(errors.join("\n"))
+                            }
+                        }
+                        Err(error) => Err(error),
+                    };
+                    self.scan_feedback[source as usize].set(source, feedback);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    break;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.scan_results = None;
+                    if std::mem::take(&mut self.scan_again) {
+                        self.refresh_devices(ctx);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    fn scan_details(&self) -> String {
+        self.scan_feedback
+            .iter()
+            .map(ScanFeedback::details)
+            .filter(|details| !details.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn connect(&mut self) {
@@ -565,17 +634,21 @@ impl App {
                         false,
                     );
                 });
-                // 连接状态下也允许刷新：扫描不会打开串口，SEGGER 枚举被占用时自动跳过
-                ui.add_enabled_ui(!self.scanning, |ui| {
-                    let hint = if self.scanning {
-                        "正在扫描设备"
-                    } else {
-                        "刷新设备"
-                    };
-                    if icon_button(ui, "refresh", hint, false).clicked() {
-                        self.refresh_devices();
-                    }
-                });
+                let scanning = self.scan_results.is_some();
+                let hint = if scanning {
+                    "正在刷新，点击可再刷新一次"
+                } else {
+                    "刷新设备"
+                };
+                let details = self.scan_details();
+                let hint = if details.is_empty() {
+                    hint.into()
+                } else {
+                    format!("{hint}\n{details}")
+                };
+                if icon_button_sized(ui, "refresh", &hint, false, scanning, 30.0).clicked() {
+                    self.refresh_devices(ui.ctx());
+                }
                 if !compact {
                     self.connection_fields(ui, idle, &vw);
                 }
@@ -669,23 +742,44 @@ impl App {
     fn device_select(&mut self, ui: &mut egui::Ui, label: &str, width: f32) {
         field_label(ui, label);
         let probe = self.config.transport_mode == "probe";
+        let groups = if probe && !self.config.support_probes {
+            &self.devices[..0]
+        } else if probe {
+            &self.devices[Source::JLink as usize..]
+        } else {
+            &self.devices[..=Source::Serial as usize]
+        };
+        let devices = groups.iter().flatten();
         let target = if probe {
             &mut self.config.selected_probe
         } else {
             &mut self.config.port
         };
-        let selected = self
-            .devices
-            .iter()
+        let empty_message = if probe && !self.config.support_probes {
+            "探针扫描已关闭"
+        } else if self.scan_results.is_some() {
+            "正在刷新…"
+        } else if devices.clone().next().is_some() {
+            "请选择设备"
+        } else {
+            "未检测到设备"
+        };
+        let selected = devices
+            .clone()
             .find(|item| item.id == *target)
             .map(|item| item.label.clone())
-            .unwrap_or_else(|| target.clone());
+            .unwrap_or_else(|| {
+                if target.is_empty() {
+                    empty_message.into()
+                } else {
+                    target.clone()
+                }
+            });
         select_box(ui, "device", width, selected, |ui| {
-            for device in self
-                .devices
-                .iter()
-                .filter(|item| item.transport == self.config.transport_mode)
-            {
+            if devices.clone().next().is_none() {
+                ui.weak(empty_message);
+            }
+            for device in devices {
                 ui.selectable_value(target, device.id.clone(), &device.label);
             }
         });
@@ -938,6 +1032,54 @@ impl App {
             };
             ui.label(small(&target))
                 .on_hover_text(self.directory.display().to_string());
+            let (scan_label, scan_failed) = if self.scan_results.is_some() {
+                let label = if self.scan_again {
+                    "正在刷新 · 已排队".into()
+                } else {
+                    "正在刷新设备…".into()
+                };
+                (label, false)
+            } else {
+                match self.config.transport_mode.as_str() {
+                    "probe" if !self.config.support_probes => ("探针扫描已关闭".into(), false),
+                    "probe" => {
+                        let jlink_failed = self.scan_feedback[Source::JLink as usize].failed();
+                        let probe_rs_failed = self.scan_feedback[Source::ProbeRs as usize].failed();
+                        let suffix = match (jlink_failed, probe_rs_failed) {
+                            (true, true) => " · 扫描失败",
+                            (true, false) => " · J-Link 扫描失败",
+                            (false, true) => " · probe-rs 扫描失败",
+                            (false, false) => "",
+                        };
+                        let count = self.devices[Source::JLink as usize..]
+                            .iter()
+                            .map(Vec::len)
+                            .sum::<usize>();
+                        (
+                            format!("探针 {count} 个{suffix}"),
+                            jlink_failed || probe_rs_failed,
+                        )
+                    }
+                    "socket" if self.scan_feedback[Source::Environment as usize].failed() => {
+                        ("刷新有错误".into(), true)
+                    }
+                    "socket" => ("刷新完成".into(), false),
+                    _ if self.scan_feedback[Source::Serial as usize].failed() => {
+                        ("串口扫描失败".into(), true)
+                    }
+                    _ => (
+                        format!("串口 {} 个", self.devices[Source::Serial as usize].len()),
+                        false,
+                    ),
+                }
+            };
+            ui.separator();
+            let label = if scan_failed {
+                small(&scan_label).color(Color32::from_rgb(0x84, 0x2b, 0x32))
+            } else {
+                small(&scan_label)
+            };
+            ui.label(label).on_hover_text(self.scan_details());
             // 倒计时紧跟连接信息显示在左侧，运行中始终可见
             if let Some(text) = self.countdown_text() {
                 ui.separator();
@@ -1578,7 +1720,10 @@ impl App {
                                         let _ = std::fs::create_dir_all(&path);
                                         let _ = open_directory(&path);
                                     }
-                                    if ui.button("重新加载").clicked() { self.refresh_devices(); }
+                                    let loading = self.scan_results.is_some();
+                                    let feedback = &self.scan_feedback[Source::Environment as usize];
+                                    let label = if loading { "正在重新加载…" } else if feedback.failed() { "重新加载（有错误）" } else { "重新加载" };
+                                    if ui.button(label).on_hover_text(feedback.details()).clicked() { self.refresh_devices(ui.ctx()); }
                                 });
                             });
                         });
@@ -2082,26 +2227,9 @@ impl eframe::App for App {
                 }
             }
         }
+        self.poll_device_scan(ctx);
         while let Ok(result) = self.tasks.results.try_recv() {
             match result {
-                TaskResult::Scanned(devices, warnings, targets, addresses) => {
-                    self.scanning = false;
-                    self.devices = devices;
-                    self.targets = targets;
-                    self.addresses = addresses;
-                    if let Some(warning) = warnings.first() {
-                        self.error = warning.clone();
-                    }
-                    if self.config.port.is_empty() {
-                        self.config.port = self
-                            .devices
-                            .iter()
-                            .find(|device| device.transport == "serial")
-                            .map(|device| device.id.clone())
-                            .unwrap_or_default();
-                        self.dirty = Some(Instant::now());
-                    }
-                }
                 TaskResult::Saved(result) | TaskResult::Exported(result) => {
                     if let Err(error) = result {
                         self.error = error;
@@ -2109,9 +2237,16 @@ impl eframe::App for App {
                 }
                 TaskResult::Applied(result) => match result {
                     Ok(config) => {
+                        let rescan = self.config.support_probes != config.support_probes
+                            || self.config.show_generic_jtag_adapters
+                                != config.show_generic_jtag_adapters
+                            || self.config.jlink_sdk_path != config.jlink_sdk_path;
                         self.live_baud_draft = config.baudrate.clone();
                         self.config = config;
                         self.settings_open = false;
+                        if rescan {
+                            self.refresh_devices(ctx);
+                        }
                         self.persist();
                     }
                     Err(error) => {

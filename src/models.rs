@@ -146,7 +146,7 @@ impl Default for ExtendedSendSettings {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceEntry {
     pub id: String,

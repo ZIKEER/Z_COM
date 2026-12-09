@@ -1,3 +1,4 @@
+mod device_scan;
 mod event_sink;
 mod logger;
 mod models;
@@ -20,19 +21,10 @@ use std::{
     path::PathBuf,
 };
 
-fn collect_devices(
-    include_probes: bool,
-    show_generic_jtag_adapters: bool,
-    jlink_sdk_path: &str,
-) -> (Vec<DeviceEntry>, Vec<String>) {
-    let (serial_ports, warnings) = match serialport::available_ports() {
-        Ok(ports) => (ports, Vec::new()),
-        Err(error) => (
-            Vec::new(),
-            vec![transport::serial_access_error("枚举串口", "", &error)],
-        ),
-    };
-    let mut devices = serial_ports
+fn list_serial_devices() -> Result<Vec<DeviceEntry>, String> {
+    let ports = serialport::available_ports()
+        .map_err(|error| transport::serial_access_error("枚举串口", "", &error))?;
+    Ok(ports
         .into_iter()
         .map(|port| DeviceEntry {
             id: port.port_name.clone(),
@@ -41,11 +33,14 @@ fn collect_devices(
             probe_kind: None,
             serial_number: None,
         })
-        .collect::<Vec<_>>();
+        .collect())
+}
 
-    if include_probes {
-        devices.extend(segger::list_devices(jlink_sdk_path).unwrap_or_default());
-        devices.extend(Lister::new().list_all().into_iter().filter_map(|probe| {
+fn list_probe_rs_devices(show_generic_jtag_adapters: bool) -> Vec<DeviceEntry> {
+    Lister::new()
+        .list_all()
+        .into_iter()
+        .filter_map(|probe| {
             if is_jlink_probe(&probe.identifier, &probe.probe_type())
                 || (!show_generic_jtag_adapters
                     && is_generic_jtag_adapter(
@@ -78,9 +73,8 @@ fn collect_devices(
                 probe_kind: Some(kind),
                 serial_number: probe.serial_number,
             })
-        }));
-    }
-    (devices, warnings)
+        })
+        .collect()
 }
 
 fn serial_device_label(port: &serialport::SerialPortInfo) -> String {
@@ -274,6 +268,9 @@ fn ensure_instance_lock_is_exclusive(instance_lock_path: &std::path::Path) -> Re
 
 pub fn run_update_mode() -> Option<Result<(), String>> {
     update_apply::run_update_mode()
+}
+pub fn run_device_scan_mode() -> Option<Result<(), String>> {
+    device_scan::run_child()
 }
 pub fn install_panic_hook() {
     panic_hook::init();
