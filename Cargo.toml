@@ -27,13 +27,16 @@ dunce = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "system-proxy"] }
 semver = "1"
 sha2 = "0.10"
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-egui_plot = "0.32.1"
+slint = { version = "=1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "renderer-femtovg", "compat-1-2"] }
+arboard = { version = "3", default-features = false }
+tiny-skia = "0.12"
+webbrowser = "1"
 rfd = "0.15"
 crossbeam-channel = "0.5"
-fontdb = "0.23"
 regex = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
 
 [workspace]
 # xtask：打包与版本管理工具，通过 `cargo xtask <命令>` 调用，不参与主程序构建

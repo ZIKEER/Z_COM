@@ -12,7 +12,9 @@ their linked repositories.
 
 | Component | License |
 | --- | --- |
-| egui, eframe, egui_plot, winit and glutin | Apache-2.0 OR MIT |
+| Slint | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 |
+| winit, glutin, femtovg, arboard and webbrowser | Apache-2.0 OR MIT |
+| tiny-skia | BSD-3-Clause |
 | rfd and fontdb | MIT |
 | crossbeam-channel and regex | Apache-2.0 OR MIT |
 | image | Apache-2.0 OR MIT |

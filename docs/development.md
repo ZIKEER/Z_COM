@@ -3,7 +3,7 @@
 ## 技术栈
 
 - Rust stable
-- egui / eframe（OpenGL，事件驱动刷新）
+- Slint / winit（默认软件渲染，可选 FemtoVG，事件驱动刷新）
 - SEGGER J-Link SDK（可选运行时依赖）
 - probe-rs
 
@@ -16,7 +16,7 @@ assets/icons/        程序图标（icon.ico 编译进 EXE，128x128.png 用作�
 src/
 ├── main.rs          程序入口
 ├── lib.rs           启动、设备枚举、多实例分配
-├── ui/              egui 界面：主窗口、接收区、终端格式化、曲线、后台任务
+├── ui/              Slint 界面、窗口事件、接收区、终端格式化、曲线、后台任务
 ├── transport.rs     串口 / Socket / probe-rs RTT 通信
 ├── device_scan.rs   串口、J-Link 和 probe-rs 枚举子进程及超时处理
 ├── segger.rs        SEGGER J-Link RTT
@@ -164,7 +164,7 @@ wsl.exe --cd /mnt/e/_WorkSpace/3.DevTool/Rust/z_com --exec bash -lc 'CARGO_TARGE
 ## 进程与线程模型
 
 - 正常运行时只有一个 `Z_COM` 主进程；一个进程可以同时包含多个操作系统线程。
-- egui / eframe 原生窗口使用 OpenGL，不启动浏览器子进程；空闲时等待系统事件。
+- Slint 原生窗口默认使用软件渲染，不启动浏览器子进程。空闲时等待系统事件；收包、扫描结果、后台任务合并唤醒 UI。界面定义在 `src/ui/*.slint`，由 `build.rs` 编译并嵌入资源。
 - 接收历史使用 10 MiB 常驻内存预算，含序列化记录及队列开销，超出的旧行及行号索引写入系统临时缓存文件；只按全局行号读取和绘制可见行，不保存随总行数增长的内存索引或行高列表。滚动条包含全部历史，清空时同时删除缓存、重置滚动及字节计数。此预算不包含程序、图表、字体或当前可见行排版所需的内存。
 - 待处理事件的内存队列限制为 2 MiB / 1024 事件；突发接收超限后按 FIFO 顺序写入临时文件，处理后释放，避免丢弃尚未显示的数据。清空时丢弃旧页待处理数据并保留当前连接状态。
 - 通信管理器为当前连接维护一个工作线程；设备枚举、下载等阻塞操作在后台执行。

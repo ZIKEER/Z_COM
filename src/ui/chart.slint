@@ -1,0 +1,175 @@
+import { Label, Btn, Edit, Tick, Splitter } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+export struct RuleRow { pattern: string, enabled: bool }
+export struct Reading { name: string, latest: string, low: string, high: string, ink: color, legend: string, scale: string }
+export struct Mark { caption: string, ratio: float }
+export component PlotWindow inherits Window {
+    title: "数据图表"; icon: @image-url("../../assets/icons/128x128.png");
+    preferred-width: 900px; preferred-height: 560px; min-width: 760px; min-height: 410px;
+    default-font-family: "Microsoft YaHei UI"; default-font-size: 13px; background: #efefef;
+    in property <bool> editing;
+    in property <bool> paused;
+    in property <bool> follow;
+    in property <bool> importing;
+    in property <bool> history;
+    in property <string> source;
+    in property <string> status;
+    in property <string> notice;
+    in property <string> hint;
+    in property <string> error;
+    in property <string> start;
+    in property <string> end;
+    in-out property <string> new-rule;
+    in property <[RuleRow]> rules;
+    in property <[Reading]> readings;
+    in property <[Mark]> times;
+    in property <[Mark]> levels;
+    in property <image> graph;
+    in property <image> density;
+    in property <float> lower;
+    in property <float> upper;
+    in property <string> hover-label;
+    in-out property <bool> collapsed;
+    private property <length> table-width: 285px;
+    private property <bool> scales;
+    out property <float> graph-width: plot.width / 1px;
+    out property <float> graph-height: plot.height / 1px;
+    changed graph-width => { root.resized(); }
+    changed graph-height => { root.resized(); }
+    callback resized;
+    callback action(string);
+    callback edit(string, int, string);
+    callback pointer(string, float, float);
+    HorizontalLayout { x: 8px; y: 8px; height: 28px; width: parent.width - 16px; spacing: 7px;
+        HorizontalLayout { width: 138px; height: 24px;
+            Btn { text: "曲线+表格"; size: 12px; active: !root.editing; clicked => { root.action("chart"); } }
+            Btn { text: "规则配置"; size: 12px; active: root.editing; clicked => { root.action("rules"); } }
+        }
+        if !root.editing : HorizontalLayout { spacing: 7px;
+            Rectangle { width: 1px; background: #bbb; }
+            Btn { text: root.importing ? "导入中…" : "导入日志"; enabled: !root.importing; clicked => { root.action("log"); } }
+            Btn { text: "导入 CSV"; enabled: !root.importing; clicked => { root.action("csv"); } }
+            Btn { text: "导出 CSV"; clicked => { root.action("export"); } }
+            if root.history : Btn { text: "返回实时"; clicked => { root.action("live"); } }
+            if !root.history : Btn { text: root.paused ? "继续" : "暂停"; clicked => { root.action("pause"); } }
+            if !root.history : Btn { text: "清除"; clicked => { root.action("clear"); } }
+            Rectangle { width: 1px; background: #bbb; }
+            Btn { text: "曲线倍率 ▾"; clicked => { root.scales = !root.scales; } }
+            Label { text: root.source; color: #b15c00; horizontal-stretch: 1; }
+            Btn { text: root.collapsed ? "‹ 展开表格" : "› 收起表格"; clicked => { root.collapsed = !root.collapsed; } }
+        }
+        if root.editing : Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle { x: 8px; y: 40px; width: parent.width - 16px; height: parent.height - 46px; visible: !root.editing;
+        HorizontalLayout { y: 0; height: 28px; spacing: 6px; alignment: LayoutAlignment.start;
+            Label { text: "开始"; }
+            Edit { width: 100px; height: 22px; mono: true; text: root.start; accept(value) => { root.edit("start",0,value); } commit(value) => { root.edit("start",0,value); } }
+            Label { text: "结束"; }
+            Edit { width: 100px; height: 22px; mono: true; text: root.end; accept(value) => { root.edit("end",0,value); } commit(value) => { root.edit("end",0,value); } }
+            Rectangle { width: 1px; background: #bbb; }
+            Btn { text: "最近 10 分钟"; clicked => { root.action("10m"); } }
+            Btn { text: "最近 1 小时"; clicked => { root.action("1h"); } }
+            Btn { text: "全天"; clicked => { root.action("day"); } }
+            Tick { text: "跟随最新"; checked: root.follow; enabled: !root.history; toggle(_) => { root.action("follow"); } }
+        }
+        plot := Rectangle { x: 50px; y: 32px; width: max(130px, parent.width - self.x - (root.collapsed ? 5px : table.width + 15px)); height: parent.height - 158px; background: white;
+            Image { source: root.graph; image-fit: fill; }
+            for mark in root.times : Label { y: parent.height + 2px; x: clamp(mark.ratio * parent.width - self.width / 2, -20px, parent.width - self.width + 10px); height: 18px; width: 83px; horizontal-alignment: center; font-size: 12px; text: mark.caption; }
+            for mark in root.levels : Label { x: -50px; y: mark.ratio * parent.height - 8px; height: 16px; width: 47px; horizontal-alignment: right; font-size: 12px; text: mark.caption; }
+            Label { text: root.hint; horizontal-alignment: center; color: #808080; }
+            if root.readings.length > 0 : Rectangle { x: parent.width - self.width - 5px; y: parent.height - self.height - 5px; width: min(145px,parent.width); height: min(parent.height - 12px, root.readings.length * 22px + 4px); clip: true; border-radius: 6px; border-width: 1px; border-color: #bbb; background: #fffe;
+                for item[index] in root.readings : Rectangle { y: index * 22px + 2px; height: 22px;
+                    Label { text: item.legend; width: parent.width - 27px; x: 2px; horizontal-alignment: right; font-size: 12px; }
+                    Rectangle { x: parent.width - 21px; width: 14px; height: 14px; background: item.ink; border-radius: 7px; }
+                }
+            }
+            if tracking.has-hover && root.hover-label != "" : Rectangle {
+                Rectangle { x: tracking.mouse-x; width: 1px; background: #0078d4; }
+                Rectangle { y: tracking.mouse-y; height: 1px; background: #0078d4; }
+                Rectangle { width: min(266px,parent.width); height: min(parent.height, tooltip.preferred-height + 14px); background: #fffe; border-width: 1px; border-color: #bbb;
+                    x: min(tracking.mouse-x + 14px,parent.width - self.width); y: min(tracking.mouse-y + 14px,parent.height - self.height);
+                    tooltip := Label { width: parent.width - 12px; text: root.hover-label; font-size: 12px; }
+                }
+            }
+            tracking := TouchArea { mouse-cursor: crosshair;
+                private property <length> last;
+                pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.last = self.mouse-x; } }
+                moved => { if (self.pressed) { root.pointer("pan", (self.last - self.mouse-x)/self.width,0); self.last = self.mouse-x; } else { root.pointer("hover",self.mouse-x/self.width,self.mouse-y/self.height); } }
+                scroll-event(event) => { root.pointer(event.modifiers.control ? "zoom" : "wheel",self.mouse-x/self.width,event.delta-y/1px); return accept; }
+            }
+        }
+        if !root.collapsed : Splitter { x: plot.x + plot.width + 1px; y: plot.y; width: 5px; height: plot.height + 36px; drag(delta) => {root.table-width = clamp(root.table-width - delta,208px,root.width * 0.65);} }
+        table := Rectangle { visible: !root.collapsed; x: parent.width - self.width; y: 33px; height: plot.height + 34px; width: min(root.table-width,root.width * 0.65);
+            HorizontalLayout { y: 0; height: 28px; padding-left: 6px; padding-right: 6px; for name in ["字段","最新值","最小","最大"] : Label { text: name; font-size: 12px; horizontal-alignment: center; font-weight: 600; } }
+            ScrollView { y: 28px; height: parent.height - 28px; horizontal-scrollbar-policy: always-off;
+                VerticalLayout { alignment: LayoutAlignment.start;
+                    for item in root.readings : Rectangle { height: 34px;
+                        Rectangle { y: 0; height: 1px; background: #dce2e7; }
+                        HorizontalLayout { padding-left: 3px; padding-right: 3px; spacing: 4px;
+                            Rectangle { width: 8px; height: 8px; border-radius: 2px; background: item.ink; }
+                            for val[index] in [item.name,item.latest,item.low,item.high] : Label { text: val; width: index == 1 ? table.width * 0.29 : table.width * 0.19; color: index < 2 ? #222 : #5f6b73; font-size: index < 2 ? 13px : 11px; horizontal-alignment: index == 0 ? left : right; }
+                        }
+                    }
+                }
+            }
+        }
+        day := Rectangle { y: parent.height - 84px; height: 32px; background: white; border-width: 1px; border-color: #aaa;
+            Image { source: root.density; width: parent.width - 2px; height: 30px; image-fit: fill; }
+            for stamp[index] in ["00:00","03:00","06:00","09:00","12:00","15:00","18:00","21:00","24:00"] : Rectangle {
+                width: 1px; background: #dce2e7; x: index * (parent.width - 1px)/8;
+                Label { y: 33px; x: index == 0 ? 0px : index == 8 ? -32px : -16px; width: 36px; height: 15px; text: stamp; font-size: 10px; color: #586b78; }
+            }
+            Rectangle { x: root.lower * parent.width; width: max(2px,(root.upper - root.lower) * parent.width); height: 30px; background: #0078d45e;
+                Rectangle { x: 0; width: 3px; background: #0078d4; } Rectangle { x: parent.width - 3px; width: 3px; background: #0078d4; }
+            }
+            TouchArea { mouse-cursor: ew-resize;
+                pointer-event(event) => { if (event.kind == PointerEventKind.down) { root.pointer("begin", self.mouse-x/self.width, 6px/self.width); } if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {root.pointer("finish", self.mouse-x/self.width,0);} }
+                moved => { if (self.pressed) { root.pointer("drag",self.mouse-x/self.width,0); } }
+            }
+        }
+        HorizontalLayout { y: parent.height - 30px; height: 24px;
+            Label { horizontal-stretch: 1; text: root.notice == "" ? root.status : root.notice; color: root.notice == "" ? #777 : #b42318; }
+            Label { text: root.history ? "历史日志" : root.paused ? "已暂停" : root.follow ? "跟随最新" : "实时记录中"; color: #777; }
+        }
+    }
+    if root.scales && !root.editing : Rectangle {
+        TouchArea { clicked => { root.scales = false; } }
+        Rectangle { x: min(parent.width - self.width - 8px,510px); y: 38px; width: 288px; height: min(parent.height - 48px,root.readings.length * 34px + 94px); background: white; border-color: #aaa; border-width: 1px;
+            VerticalLayout { padding: 8px; spacing: 5px;
+                Label { height: 22px; text: "仅改变绘图高度，表格与读数保留原始值"; }
+                ScrollView { horizontal-scrollbar-policy: always-off;
+                    VerticalLayout { alignment: LayoutAlignment.start;
+                        for item[index] in root.readings : HorizontalLayout { height: 34px;
+                            Label { horizontal-stretch: 1; text: item.name; }
+                            Edit { width: 94px; height: 26px; text: item.scale; commit(value) => { root.edit("scale", index, value); } accept(value) => { root.edit("scale", index, value); } }
+                        }
+                    }
+                }
+                Btn { height: 26px; text: "关闭"; clicked => { root.scales = false; } }
+            }
+        }
+    }
+    if root.editing : Rectangle { x: 8px; y: 40px; width: parent.width - 16px; height: min(parent.height - 48px,275px + root.rules.length * 34px); border-color: #bbb; border-width: 1px;
+        VerticalLayout { padding: 8px; spacing: 5px;
+            Label { text: "规则配置"; font-weight: 600; font-size: 17px; height: 24px; }
+            Label { text: "每行一条历史规则；勾选后参与解析，关闭的规则继续保存在配置文件中。"; height: 17px; }
+            Label { text: "类型可选 :int、:hex、:hex0x；单位写在最后，如 {温度:℃}、{电压:int:mV}。支持 \\r \\n 转义。"; height: 17px; }
+            Label { text: "示例：temp={温度:℃},voltage={电压:int:mV}\\r\\n"; color: #7a3f00; height: 17px; }
+            HorizontalLayout { height: 24px; Label { text: "  启用"; width: 62px; } Label { text: "规则表达式"; horizontal-alignment: center; horizontal-stretch: 1; } Label { text: "操作"; width: 60px; } }
+            Rectangle { height: 1px; background: #bbb; }
+            ScrollView { horizontal-scrollbar-policy: always-off;
+                VerticalLayout { alignment: LayoutAlignment.start;
+                    for rule[index] in root.rules : HorizontalLayout { height: 34px; spacing: 6px;
+                        Tick { width: 42px; checked: rule.enabled; toggle(_) => { root.edit("toggle",index,""); } }
+                        Edit { height: 27px; text: rule.pattern; horizontal-stretch: 1; edited(value) => { root.edit("pattern",index,value); } }
+                        Btn { text: "删除"; height: 26px; clicked => { root.edit("remove",index,""); } }
+                    }
+                }
+            }
+            Label { text: "新增规则"; height: 19px; }
+            Edit { height: 46px; multiline: true; text <=> root.new-rule; placeholder: "每行一条规则，例如 temp={温度:℃}"; }
+            HorizontalLayout { alignment: LayoutAlignment.start; height: 28px; Btn { text: "＋ 添加到规则列表"; clicked => { root.action("add"); } } }
+            Label { height: 19px; color: root.error == "" ? #888 : #b42318; text: root.error == "" ? "关闭的规则会保留，可随时重新勾选。支持 :int、:hex、:hex0x 和单位。" : root.error; }
+        }
+    }
+}

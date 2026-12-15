@@ -1,6 +1,10 @@
 # Z_COM
 
-Z_COM 是基于 Rust、egui / eframe 的原生跨平台通信工具，支持串口、TCP/UDP 与调试探针 RTT。不依赖 WebView 或浏览器运行时，单个可执行文件即可运行。
+Z_COM 的 `dev_slint` 分支使用 Rust + Slint，支持串口、TCP/UDP 与调试探针 RTT。不依赖 WebView 或浏览器运行时，单个可执行文件即可运行。
+
+默认使用 Slint 软件渲染。对照测试请使用 Release 版，将此分支与 `egui_dev` 的程序放在不同目录中。可以复制相同的 `config` 目录作为起点，不要共用 `logs` 和 `locks`。关闭其他实例后，用相同窗口尺寸、报文流、显示模式和图表规则分别测试。测试期间不要安装在线更新，以免切回正式版。
+
+可选 GPU 对照：在单独的 PowerShell 窗口中设置 `$env:SLINT_BACKEND = 'winit-femtovg'`，再从该窗口启动 Slint 版；关闭该终端或执行 `Remove-Item Env:SLINT_BACKEND` 即可恢复默认。
 
 ## 主要能力
 

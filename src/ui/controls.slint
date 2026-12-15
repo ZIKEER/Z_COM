@@ -1,0 +1,158 @@
+import { ScrollView } from "std-widgets.slint";
+
+export component Label inherits Text {
+    font-size: 13px;
+    color: #222;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Glyph inherits Rectangle {
+    in property <string> name;
+    in property <color> ink;
+    if name == "refresh" : Path { stroke: root.ink; stroke-width: 1.5px; commands: "M 2 7 A 6 6 0 0 1 13 5 L 14 2 M 13 5 L 10 5 M 14 9 A 6 6 0 0 1 3 11 L 2 14 M 3 11 L 6 11"; }
+    if name == "link" : Path { stroke: root.ink; stroke-width: 1.5px; commands: "M 7 5 L 10 2 A 3 3 0 0 1 14 6 L 11 9 M 9 11 L 6 14 A 3 3 0 0 1 2 10 L 5 7 M 5 11 L 11 5"; }
+    if name == "settings" : Path { stroke: root.ink; stroke-width: 1.5px; commands: "M 8 2.5 A 5.5 5.5 0 1 0 8.01 2.5 Z M 8 5.5 A 2.5 2.5 0 1 0 8.01 5.5 Z M 8 0.5 V 3 M 8 13 V 15.5 M 0.5 8 H 3 M 13 8 H 15.5 M 3 3 L 4.5 4.5 M 11.5 11.5 L 13 13 M 3 13 L 4.5 11.5 M 11.5 4.5 L 13 3"; }
+    if name == "about" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 8 1 A 7 7 0 1 0 8.01 1 Z M 5.7 6 A 2.3 2.3 0 1 1 9 8 L 8 9 V 10 M 8 11.5 V 13"; }
+    if name == "send" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 1 7 L 15 1 L 9 15 L 7 9 Z M 7 9 L 14 2"; }
+    if name == "clear" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 6 14 L 1 9 L 8 2 L 15 9 L 10 14 Z M 4 6 L 12 14 H 16"; }
+    if name == "import" : Path { stroke: root.ink; stroke-width: 1.5px; commands: "M 8 11 V 2 M 4 6 L 8 2 L 12 6 M 2 10 V 14 H 14 V 10"; }
+    if name == "export" : Path { stroke: root.ink; stroke-width: 1.5px; commands: "M 8 1 V 10 M 4 6 L 8 10 L 12 6 M 2 10 V 14 H 14 V 10"; }
+    if name == "delete" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 1 4 H 15 M 6 4 V 2 H 10 V 4 M 3 4 L 4 14 H 12 L 13 4 M 6.5 6 V 12 M 9.5 6 V 12"; }
+    if name == "up" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 8 14 V 2 M 3 7 L 8 2 L 13 7"; }
+    if name == "down" : Path { stroke: root.ink; stroke-width: 1.4px; commands: "M 8 2 V 14 M 3 9 L 8 14 L 13 9"; }
+    if name == "start" : Path { fill: root.ink; commands: "M 3 1 L 14 8 L 3 15 Z"; }
+    if name == "stop" : Path { fill: root.ink; commands: "M 2 2 H 14 V 14 H 2 Z"; }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> active;
+    in property <bool> flat;
+    in property <bool> heavy;
+    in property <color> fill: #f5f5f5;
+    in property <color> ink: #252525;
+    in property <length> size: 13px;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+    preferred-width: max(30px, caption.preferred-width + 15px);
+    preferred-height: 28px;
+    background: !enabled ? (flat ? transparent : #f7f7f7) : touch.pressed || active ? #e1e1e1 : touch.has-hover ? (ink == white ? fill.darker(12%) : #e4f1fa) : flat ? transparent : fill;
+    border-radius: 2px; border-width: 1px;
+    border-color: !enabled ? (flat ? transparent : #d3d3d3) : active ? #777 : touch.has-hover ? #0078d4 : flat ? transparent : ink == white ? fill.darker(12%) : #acacac;
+    if root.icon != "" : Glyph { x: (parent.width - 16px - (root.text == "" ? 0px : caption.preferred-width + 6px)) / 2; width: 16px; height: 16px; name: root.icon; ink: caption.color; }
+    caption := Label { x: root.icon == "" ? 0px : 22px; width: max(0px,parent.width - self.x); text: root.text; font-size: root.size; font-weight: root.heavy ? 700 : 400; color: !root.enabled ? #999 : root.ink; horizontal-alignment: center; }
+    focus := FocusScope {}
+    touch := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.clicked(); } }
+}
+
+export component Tick inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggle(bool);
+    preferred-width: text == "" ? 16px : caption.preferred-width + 21px;
+    preferred-height: 22px;
+    Rectangle { x: 1px; width: 14px; height: 14px; border-width: 1px; border-radius: 2px;
+        background: root.checked && root.enabled ? #0078d4 : #fff;
+        border-color: !root.enabled ? #ccc : root.checked || touch.has-hover ? #0078d4 : #888;
+        if root.checked : Label { text: "✓"; font-family: "Segoe UI Symbol"; font-size: 12px; color: root.enabled ? white : #aaa; horizontal-alignment: center; }
+    }
+    caption := Label { x: 20px; width: max(0px, parent.width - 20px); text: root.text; color: root.enabled ? #222 : #999; }
+    focus := FocusScope {}
+    touch := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.toggle(!root.checked); } }
+}
+
+export component Edit inherits Rectangle {
+    in-out property <string> text <=> entry.text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> multiline;
+    in property <bool> mono;
+    in property <bool> centered;
+    out property <bool> focused: entry.has-focus;
+    callback edited(string);
+    callback commit(string);
+    callback accept(string);
+    forward-focus: entry;
+    preferred-height: 28px; min-width: 24px;
+    background: enabled ? white : #f3f3f3;
+    border-color: focused ? #0078d4 : #acacac; border-width: 1px; border-radius: 2px;
+    if text == "" : Label { x: 5px; y: root.multiline ? 4px : (parent.height - self.height)/2; height: 18px; width: parent.width - 9px; text: root.placeholder; color: #91979c; }
+    out property <bool> hovered: hover.has-hover;
+    clipper := Rectangle { x: 4px; y: 2px; width: parent.width - 8px; height: parent.height - 4px; clip: true;
+        hover := TouchArea {
+            scroll-event(event) => {
+                if !root.multiline { return reject; }
+                entry.shift = clamp(entry.shift + event.delta-y, min(0px,clipper.height - entry.height), 0px);
+                return EventResult.accept;
+            }
+        }
+        entry := TextInput {
+            width: parent.width; height: max(parent.height, self.preferred-height);
+            y: shift; private property <length> shift;
+            color: root.enabled ? #222 : #888; enabled: root.enabled;
+            font-size: 13px; font-family: root.mono ? "Cascadia Mono" : "Microsoft YaHei UI";
+            vertical-alignment: root.multiline ? top : center; single-line: !root.multiline; wrap: root.multiline ? char-wrap : no-wrap;
+            horizontal-alignment: root.centered ? center : left;
+            selection-background-color: #bcdcff; selection-foreground-color: #222;
+            edited => { root.edited(self.text); }
+            accepted => { root.accept(self.text); }
+            changed has-focus => { if (!self.has-focus) { root.commit(self.text); } }
+            cursor-position-changed(pos) => {
+                if (root.multiline) { self.shift = clamp(self.shift, -pos.y, max(0px, clipper.height - 19px) - pos.y); self.shift = clamp(self.shift, min(0px, clipper.height - self.height), 0px); }
+            }
+        }
+    }
+}
+
+export component Pick inherits Rectangle {
+    in property <length> menu-width: root.width;
+    in property <[string]> items;
+    in property <string> current;
+    in property <bool> enabled: true;
+    callback select(string, int);
+    preferred-height: 28px; min-width: 34px;
+    border-width: 1px; border-color: touch.has-hover ? #0078d4 : #acacac; border-radius: 2px;
+    background: enabled ? white : #f5f5f5;
+    Label { x: 8px; width: parent.width - 28px; text: root.current; color: root.enabled ? #222 : #888; }
+    Label { x: parent.width - 22px; width: 20px; text: "▼"; font-size: 11px; }
+    touch := TouchArea { enabled: root.enabled; clicked => { if (root.items.length > 0) { menu.show(); } } }
+    menu := PopupWindow {
+        x: min(0px,root.width - root.menu-width); y: root.height; width: max(115px, root.menu-width); height: min(280px, root.items.length * 26px + 4px);
+        close-policy: close-on-click-outside;
+        Rectangle { background: white; border-color: #999; border-width: 1px; }
+        ScrollView { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                for item[index] in root.items : Rectangle { height: 26px; background: hit.has-hover ? #d9ecff : item == root.current ? #e5e5e5 : white;
+                    Label { x: 6px; width: parent.width - 8px; text: item; }
+                    hit := TouchArea { clicked => { menu.close(); root.select(item, index); } }
+                }
+            }
+        }
+    }
+}
+
+export component Frame inherits Rectangle {
+    background: white; border-width: 1px; border-color: #aaa;
+    Rectangle { x: 1px; y: 1px; height: 34px; width: parent.width - 2px; background: #f5f5f5;
+        Rectangle { y: 33px; height: 1px; background: #ccc; }
+    }
+    @children
+}
+
+export component Splitter inherits TouchArea {
+    in property <bool> vertical: true;
+    callback drag(length);
+    mouse-cursor: vertical ? ew-resize : ns-resize;
+    Rectangle { background: parent.has-hover || parent.pressed ? #83bdf0 : #d8dddf; }
+    moved => { if (self.pressed) { self.drag(vertical ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y); } }
+}
+
+export component Card inherits Rectangle {
+    background: #f5f5f5; border-color: #cfe2d8; border-width: 1px; border-radius: 6px;
+    @children
+}

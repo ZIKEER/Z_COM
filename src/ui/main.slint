@@ -1,0 +1,269 @@
+import { Btn, Edit, Frame, Label, Pick, Splitter, Tick } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Dialogs, Preferences } from "dialogs.slint";
+export { PlotWindow } from "chart.slint";
+
+export struct Preset { data: string, note: string, hex: bool, delay: string, order: string, hint: string }
+export struct Run { left: float, top: float, span: float, content: string, fg: color, bg: color, bold: bool, underline: bool }
+
+export component MainWindow inherits Window {
+    title: instance == 1 ? "Z_COM" : "Z_COM - 实例 \{instance}";
+    icon: @image-url("../../assets/icons/128x128.png");
+    default-font-family: "Microsoft YaHei UI"; default-font-size: 13px;
+    min-width: 760px; min-height: 560px; preferred-width: 1080px; preferred-height: 760px;
+    background: #f0f0f0;
+    in property <int> instance: 1;
+    in property <string> version;
+    in property <string> build;
+    in property <string> directory;
+    in property <string> status;
+    in property <string> scan;
+    in property <bool> scan-failed;
+    in property <string> details;
+    in property <string> counts;
+    in property <string> countdown;
+    in property <bool> connected;
+    in property <bool> connecting;
+    private property <bool> idle: !connected && !connecting;
+    in property <string> mode;
+    in property <[string]> devices;
+    in property <string> selected;
+    in property <[string]> speeds;
+    in property <string> baud;
+    in property <string> protocol;
+    in property <string> role;
+    in-out property <string> host;
+    in-out property <string> port;
+    in property <[string]> addresses;
+    in property <[string]> chips;
+    in-out property <string> chip;
+    in property <bool> reset;
+    in property <string> display;
+    in property <bool> follow;
+    in property <bool> ansi;
+    in property <bool> hex;
+    in property <bool> crlf;
+    in property <bool> auto-send;
+    in-out property <string> interval;
+    in property <string> interval-hint;
+    in-out property <string> outgoing;
+    in property <bool> expanded;
+    in property <bool> looping;
+    in property <bool> multiple;
+    in property <bool> running;
+    in-out property <float> side-ratio: 0.37;
+    in-out property <float> send-ratio: 0.2;
+    in property <[Preset]> presets;
+    in property <[Run]> runs;
+    in property <float> scroll-pos;
+    in property <float> scroll-size: 1;
+    in property <string> mono-font: "Cascadia Mono";
+    out property <float> cell: measure.preferred-width / 10px;
+    out property <float> cols: terminal.width / 1px;
+    out property <float> rows: terminal.height / 1px;
+    out property <float> win-w: root.width / 1px;
+    out property <float> win-h: root.height / 1px;
+    changed cols => { root.resized(); }
+    changed rows => { root.resized(); }
+    changed win-w => { root.resized(); }
+    changed win-h => { root.resized(); }
+    in-out property <string> modal;
+    in-out property <Preferences> draft;
+    in property <string> sdk;
+    in property <int> target-count;
+    in-out property <string> baud-input;
+    in property <string> baud-error;
+    in property <string> legal;
+    in property <string> update-info;
+    in property <string> update-action;
+    in property <bool> busy;
+    callback resized;
+    callback action(string);
+    callback choose(string, string);
+    callback preset(string, int, string);
+    callback pointer(string, float, float);
+    private property <bool> compact: root.width <= 1100px;
+    private property <length> bar-height: compact ? 74px : 44px;
+    private property <length> side-width: expanded ? max(60px, root.width * side-ratio) : 4px;
+    private property <length> send-height: max(96px, send-ratio * (root.height - 69px));
+    private property <bool> help;
+    private property <string> hint;
+
+    Rectangle { y: 0; height: root.bar-height; background: #f5f5f5;
+        Rectangle { height: 1px; y: parent.height - 1px; background: #b8b8b8; }
+        HorizontalLayout { x: 7px; y: root.compact ? 5px : 7px; height: 30px; width: 211px;
+            Btn { text: "串口"; width: 46px; active: root.mode == "serial"; enabled: root.idle; clicked => { root.choose("mode", "serial"); } }
+            Btn { text: "Socket"; width: 58px; active: root.mode == "socket"; enabled: root.idle; clicked => { root.choose("mode", "socket"); } }
+            Btn { text: "调试探针 / RTT"; active: root.mode == "probe"; enabled: root.idle; clicked => { root.choose("mode", "probe"); } }
+        }
+        refresh := Btn { x: 225px; y: root.compact ? 5px : 7px; width: 30px; height: 30px; icon: "refresh"; clicked => { root.action("refresh"); } }
+        fields := Rectangle { x: root.compact ? 7px : 265px; y: root.compact ? 39px : 7px; height: 30px; width: (root.compact ? parent.width - 7px : commands.x - 6px) - self.x;
+            if root.mode == "serial" : HorizontalLayout { spacing: 4px; alignment: start;
+                Label { text: "设备"; } Pick { width: 249px; enabled: root.idle; items: root.devices; current: root.selected; select(value, index) => { root.choose("device", "\{index}"); } }
+                Label { text: "波特率"; } Pick { width: 128px; enabled: !root.connecting; items: root.speeds; current: root.baud; select(value, index) => { root.choose("baud", value); } }
+            }
+            if root.mode == "socket" : HorizontalLayout { spacing: 5px; alignment: start;
+                HorizontalLayout { width: 82px; height: 24px;
+                    for value in ["TCP", "UDP"] : Btn { size: 12px; text: value; enabled: root.idle; active: root.protocol == value; clicked => { root.choose("protocol",value); } }
+                }
+                HorizontalLayout { width: 108px; height: 24px;
+                    for value in ["客户端", "服务端"] : Btn { size: 12px; text: value; enabled: root.idle; active: root.role == value; clicked => { root.choose("role",value); } }
+                }
+                Label { text: "地址"; }
+                HorizontalLayout { width: 150px;
+                    Edit { horizontal-stretch: 1; text <=> root.host; enabled: root.idle; edited(value) => { root.choose("host",value); } }
+                    if root.role == "服务端" : Pick { width: 34px; menu-width: 180px; items: root.addresses; enabled: root.idle; select(value,index) => { root.choose("address",value); } }
+                }
+                Label { text: "端口"; } Edit { width: 82px; centered: true; enabled: root.idle; text <=> root.port; edited(value) => { root.choose("port",value); } }
+            }
+            if root.mode == "probe" : HorizontalLayout { spacing: 5px; alignment: start;
+                Label { text: "设备"; } Pick { width: min(260px, fields.width * 0.37); enabled: root.idle; items: root.devices; current: root.selected; select(value,index) => { root.choose("device", "\{index}"); } }
+                Label { text: "目标芯片"; } Edit { width: min(164px, fields.width * 0.24); placeholder: "输入或选择目标芯片"; text <=> root.chip; enabled: root.idle; edited(value) => { root.choose("chip",value); } }
+                Pick { width: 36px; menu-width: 250px; items: root.chips; enabled: root.idle; select(value,index) => { root.choose("target",value); } }
+                Tick { text: "连接时复位"; enabled: root.idle; checked: root.reset; toggle(_) => { root.action("reset"); } }
+            }
+        }
+        commands := HorizontalLayout { x: parent.width - 181px; width: 174px; y: root.compact ? 5px : 7px; height: 30px; spacing: 4px;
+            Btn { width: 72px; ink: white; fill: root.connected ? #4caf50 : root.connecting ? #d97706 : #f44336; icon: "link"; text: root.connected ? "断开" : root.connecting ? "取消" : "连接"; clicked => { root.action("connect"); } }
+            Btn { width: 30px; icon: "settings"; clicked => { root.action("settings"); } }
+            Btn { width: 30px; icon: "about"; clicked => { root.action("about"); } }
+            Btn { width: 30px; text: root.expanded ? "›" : "‹"; size: 21px; clicked => { root.action("expand"); } }
+        }
+    }
+    receive := Frame { x: 4px; y: root.bar-height + 4px; width: root.width - root.side-width - 4px; height: sender.y - self.y - 5px;
+        HorizontalLayout { x: 6px; y: 3px; height: 28px; width: parent.width - 12px; spacing: 7px;
+            Label { text: "接收区域"; font-weight: 700; }
+            HorizontalLayout { height: 24px; width: 157px;
+                for kind[index] in ["HEX","ASCII","HEX+ASCII"] : Btn { text: kind; width: index == 2 ? 75px : 41px; size: 12px; active: root.display == kind; clicked => { root.choose("display",kind); } }
+            }
+            Tick { text: "自动滚动"; checked: root.follow; toggle(_) => { root.action("follow"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { text: "图表"; width: 44px; fill: white; clicked => { root.action("plot"); } }
+            Btn { icon: "clear"; flat: true; width: 30px; clicked => { root.action("clear"); } }
+        }
+        measure := Text { visible: false; text: "0123456789"; font-family: root.mono-font; font-size: 12.5px; }
+        terminal := FocusScope { x: 6px; y: 37px; width: parent.width - 23px; height: parent.height - 40px;
+            key-pressed(event) => {
+                if (event.modifiers.control && (event.text == "a" || event.text == "c")) { root.action(event.text == "a" ? "select-all" : "copy"); return accept; }
+                if (event.text == Key.PageUp || event.text == Key.PageDown) { root.pointer("wheel", event.text == Key.PageUp ? root.rows : -root.rows, 0); return accept; }
+                return reject;
+            }
+            Rectangle { clip: true;
+                for part in root.runs : Rectangle {
+                    x: part.left * 1px; y: part.top * 1px; width: part.span * 1px; height: 18px; background: part.bg;
+                    Text { width: parent.width + 4px; height: 18px; font-family: root.mono-font; font-size: 12.5px; font-weight: part.bold ? 700 : 400; color: part.fg; text: part.content; vertical-alignment: center; }
+                    if part.underline : Rectangle { y: 16px; height: 1px; background: part.fg; }
+                }
+                hit := TouchArea {
+                    mouse-cursor: text;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) { terminal.focus();
+                            if (event.button == PointerEventButton.right) { context.show(); }
+                            if (event.button == PointerEventButton.left) { root.pointer(event.modifiers.shift ? "extend" : "down", self.mouse-x / 1px, self.mouse-y / 1px); }
+                        }
+                        if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) { root.pointer("up",0,0); }
+                    }
+                    moved => { if (self.pressed) { root.pointer("move",self.mouse-x / 1px,self.mouse-y / 1px); } }
+                    scroll-event(event) => { root.pointer("wheel",event.delta-y / 1px,0); return accept; }
+                }
+            }
+            context := PopupWindow { x: hit.mouse-x; y: hit.mouse-y; width: 148px; height: 144px;
+                VerticalLayout { padding: 2px;
+                    for item[index] in ["复制选区", "全选", "复制全部", root.ansi ? "✓ ANSI 颜色显示" : "ANSI 颜色显示", "清空并重置计数"] : Btn { text: item; clicked => { context.close(); root.action(["copy", "select-all", "copy-all", "ansi", "clear"][index]); } }
+                }
+            }
+        }
+        if root.scroll-size < 1 : Rectangle { x: parent.width - 14px; width: 13px; y: 36px; height: parent.height - 38px; background: #f8f8f8;
+            thumb := Rectangle { y: (parent.height - self.height) * root.scroll-pos; x: 2px; width: 9px; height: max(22px, parent.height * root.scroll-size); background: #b8b8b8; border-radius: 3px; }
+            TouchArea { private property <length> grab;
+                pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.grab = self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height ? self.mouse-y - thumb.y : thumb.height / 2; self.jump(); } }
+                moved => { if (self.pressed) { self.jump(); } }
+                function jump() { root.pointer("scroll", (self.mouse-y - self.grab) / max(1px,self.height - thumb.height),0); }
+            }
+        }
+    }
+    if expanded : Splitter { x: receive.x + receive.width; y: receive.y; height: receive.height; width: 5px; drag(delta) => { root.side-ratio = clamp(root.side-ratio - delta / root.width, 0.05, 0.7); root.action("ratio"); } }
+    if expanded : Frame { x: root.width - root.side-width + 5px; y: receive.y; width: root.side-width - 9px; height: receive.height; clip: true;
+        HorizontalLayout { x: 6px; y: 3px; height: 28px; width: parent.width - 12px; spacing: 3px;
+            Label { text: "扩展发送"; font-weight: 700; horizontal-stretch: 1; }
+            if !table.tiny : HorizontalLayout {
+                for command in ["import","export","add"] : Btn { icon: command == "add" ? "" : command; text: command == "add" ? "＋" : ""; flat: true; width: 29px; size: 18px; clicked => { root.action(command); } }
+            }
+        }
+        table := Rectangle { x: 1px; y: 36px; width: parent.width - 2px; height: parent.height - 70px;
+            property <bool> wide: self.width > 429px;
+            property <bool> tiny: self.width < 180px;
+            property <bool> narrow: self.width < 280px;
+            if !self.tiny : Rectangle { y: 0; height: 28px; background: #efefef; border-color: #d5d5d5; border-width: 1px;
+                Label { x: 6px; text: "HEX"; font-size: 12px; font-weight: 700; }
+                Label { x: 37px; width: parent.width - 142px - (table.wide ? 124px : 0px); text: "数据内容 / 注释"; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                if table.wide : Label { x: parent.width - 229px; text: "序号       延时"; font-weight: 700; font-size: 12px; }
+            }
+            ScrollView { y: table.tiny ? 0px : 28px; height: parent.height - self.y; horizontal-scrollbar-policy: always-off;
+                VerticalLayout { alignment: start;
+                    if root.presets.length == 0 : Label { height: 60px; horizontal-alignment: center; text: "暂无扩展发送条目"; color: #7b858d; }
+                    for item[index] in root.presets : Rectangle { height: table.tiny ? 37px : 56px;
+                        if table.tiny : Btn { width: parent.width - 6px; height: 31px; text: item.note == "" ? "发送" : item.note; clicked => { root.preset("send",index,""); } }
+                        if !table.tiny : HorizontalLayout { padding: 4px; spacing: 4px;
+                            Tick { width: 24px; checked: item.hex; toggle(_) => { root.preset("hex",index,""); } }
+                            VerticalLayout { horizontal-stretch: 1;
+                                Edit { height: 24px; text: item.data; placeholder: "数据内容"; edited(value) => { root.preset("data",index,value); } }
+                                Edit { height: 24px; text: item.note; placeholder: "注释"; edited(value) => { root.preset("note",index,value); } }
+                            }
+                            if table.wide : Edit { width: 43px; height: 26px; text: item.order; commit(value) => { root.preset("order",index,value); } accept(value) => { root.preset("order",index,value); } }
+                            if table.wide : Edit { width: 66px; height: 26px; text: item.delay; centered: true; commit(value) => { root.preset("delay",index,value); } accept(value) => { root.preset("delay",index,value); } }
+                            for command in ["send","up","down","delete"] : Btn { icon: command; flat: true; width: table.narrow ? 15px : 20px; height: 24px; enabled: command == "up" ? index > 0 : command == "down" ? index + 1 < root.presets.length : true; clicked => { root.preset(command,index,""); } }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: #e0e4e7; }
+                    }
+                }
+            }
+        }
+        footer := HorizontalLayout { y: parent.height - 32px; height: 30px; x: 5px; width: parent.width - 10px; spacing: 5px;
+            if !table.tiny : Tick { text: table.narrow ? "多条" : "多条发送"; checked: root.multiple; toggle(_) => { root.action("multi"); } }
+            if !table.tiny : Tick { text: table.narrow ? "循环" : "循环发送"; checked: root.looping; toggle(_) => { root.action("loop"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { icon: root.running ? "stop" : "start"; text: table.narrow ? "" : root.running ? "停止发送" : "启动发送"; fill: root.running ? #f44336 : #4caf50; ink: white; width: table.narrow ? 34px : 98px; clicked => { root.action("batch"); } }
+            help-btn := Btn { icon: "about"; flat: true; visible: !table.tiny; width: table.tiny ? 0px : 24px; clicked => { root.help = !root.help; } }
+        }
+        if help-btn.hovered || root.help : Rectangle { x: 6px; width: parent.width - 12px; y: max(2px,footer.y - 140px); height: 138px; background: #fffde9; border-width: 1px; border-color: #999;
+            Label { x: 8px; width: parent.width - 16px; wrap: word-wrap; text: "启动发送按序号从小到大执行，序号 0 不参与，序号不能重复。未勾选多条发送时只发送最小序号。\n延时是本条发送后的等待时间，循环时包含最后一条的延时。支持 500ms、1.5s、10m、2h。\n拖宽面板可编辑序号和延时。"; }
+            TouchArea { clicked => { root.help = false; } }
+        }
+    }
+    Splitter { x: 4px; y: sender.y - 5px; width: root.width - 8px; height: 5px; vertical: false; drag(delta) => { root.send-ratio = clamp(root.send-ratio - delta / (root.height - 69px),0.12,0.5); root.action("ratio"); } }
+    sender := Rectangle { x: 4px; y: root.height - 29px - self.height; width: root.width - 8px; height: root.send-height - 9px; background: white; border-color: #aaa; border-width: 1px;
+        HorizontalLayout { x: 5px; y: 5px; height: 29px; width: parent.width - 97px; spacing: 7px;
+            HorizontalLayout { width: 82px; height: 24px;
+                Btn { text: "ASCII"; size: 12px; active: !root.hex; clicked => { root.choose("send-mode","ASCII"); } }
+                Btn { text: "HEX"; size: 12px; active: root.hex; clicked => { root.choose("send-mode","HEX"); } }
+            }
+            Tick { text: "添加 CRLF"; checked: root.crlf; toggle(_) => { root.action("crlf"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Tick { width: 72px; text: "自动发送"; enabled: root.connected; checked: root.auto-send; toggle(_) => { root.action("auto"); } }
+            interval := Edit { width: 96px; centered: true; text <=> root.interval; commit(value) => { root.choose("interval",value); } accept(value) => { root.choose("interval",value); } }
+        }
+        Edit { x: 5px; y: 42px; height: parent.height - 47px; width: parent.width - 97px; text <=> root.outgoing; multiline: true; placeholder: root.hex ? "输入十六进制数据" : "输入要发送的文本"; }
+        Btn { x: parent.width - 87px; width: 82px; height: parent.height - 10px; icon: "send"; text: "发送"; enabled: root.connected; fill: #4caf50; ink: white; clicked => { root.action("send"); } }
+    }
+    HorizontalLayout { x: 8px; y: root.height - 24px; height: 24px; width: root.width - 16px; spacing: 7px;
+        Rectangle { width: 8px; height: 24px; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.connected ? #26965b : root.connecting ? #dc8700 : #89959d; } }
+        Label { text: root.status; font-size: 12px; max-width: root.width * 0.3; }
+        Rectangle { width: 1px; background: #bbb; }
+        Label { text: root.scan; color: root.scan-failed ? #842b32 : #444; font-size: 12px; horizontal-stretch: 0; scan-hit := TouchArea { clicked => { root.action("refresh"); } } }
+        Label { text: root.countdown; font-size: 12px; horizontal-stretch: 1; }
+        Label { text: "实例 \{root.instance}  \{root.counts}  v\{root.version}"; font-size: 12px; }
+    }
+    if (refresh.hovered || scan-hit.has-hover) && details != "" : Rectangle { x: 220px; y: refresh.hovered ? 39px : root.height - self.height - 24px; width: 450px; height: detail-text.preferred-height + 14px; background: #fffde9; border-width: 1px; border-color: #aaa;
+        detail-text := Label { width: parent.width - 14px; wrap: word-wrap; text: root.details; }
+    }
+    if interval.hovered || interval.focused : Rectangle { x: parent.width - 370px; width: 268px; y: sender.y - 34px; height: 32px; background: #fffde9; border-width: 1px; border-color: #aaa;
+        Label { horizontal-alignment: center; text: root.interval-hint; }
+    }
+    if modal != "" : Dialogs {
+        modal <=> root.modal; draft <=> root.draft; sdk: root.sdk; targets: root.target-count; directory: root.directory;
+        version: root.version; instance: root.instance; build: root.build; legal: root.legal; baud <=> root.baud-input; error: root.baud-error;
+        update-info: root.update-info; update-action: root.update-action; busy: root.busy;
+        action(command) => { root.action(command); }
+    }
+}

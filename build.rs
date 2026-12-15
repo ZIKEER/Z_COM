@@ -1,4 +1,11 @@
 fn main() {
+    slint_build::compile_with_config(
+        "src/ui/main.slint",
+        slint_build::CompilerConfiguration::new()
+            .with_style("fluent-light".into())
+            .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles),
+    )
+    .expect("无法编译 Slint 界面");
     println!("cargo:rerun-if-changed=assets/icons/icon.ico");
     let build_timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -1,0 +1,153 @@
+import { AboutSlint, ScrollView, TextEdit } from "std-widgets.slint";
+import { Label, Btn, Edit, Pick, Tick, Card } from "controls.slint";
+
+export struct Preferences { bits: string, stops: string, parity: string, flow: string, timeout: string, ansi: bool, scroll: bool, probes: bool, generic: bool, sdk: string, chip: string, speed: string }
+component Heading inherits Label { color: #254f40; font-weight: 600; height: 21px; }
+component Feature inherits Card {
+    in property <string> title; in property <string> description;
+    background: white;
+    VerticalLayout { padding: 11px; Heading { text: root.title; } Label { color: #888; text: root.description; } }
+}
+
+export component Dialogs inherits Rectangle {
+    in-out property <string> modal;
+    in-out property <Preferences> draft;
+    in property <string> sdk;
+    in property <int> targets;
+    in property <string> directory;
+    in property <string> version;
+    in property <int> instance;
+    in property <string> build;
+    in property <string> update-info;
+    in property <string> update-action;
+    in property <bool> busy;
+    in property <string> legal;
+    in property <string> error;
+    in-out property <string> baud;
+    callback action(string);
+    private property <bool> settings: modal == "settings";
+    private property <bool> about: modal == "about";
+    private property <bool> custom: modal == "baud";
+    background: #0006;
+    TouchArea { clicked => { root.action("dismiss"); } scroll-event(event) => { return accept; } }
+    forward-focus: focus;
+    init => { focus.focus(); }
+    focus := FocusScope {
+        key-pressed(event) => { if (event.text == Key.Escape) { root.action("dismiss"); return accept; } return reject; }
+        panel := Rectangle {
+            width: min(parent.width - 24px, root.settings ? 686px : root.custom ? 388px : root.about ? 616px : 760px);
+            height: min(parent.height - 24px, root.custom ? 196px : root.about ? 630px : 736px);
+            background: #f8faf9; border-radius: root.about ? 10px : 1px; drop-shadow-blur: 22px; drop-shadow-offset-y: 10px; drop-shadow-color: #0004;
+            TouchArea { }
+            Label { x: 16px; y: 10px; height: 38px; font-size: 15px; font-weight: 600; text: root.settings ? "更多设置" : root.about ? "关于 Z_COM" : root.custom ? "自定义波特率" : "开源许可"; }
+            Btn { x: parent.width - 51px; y: 12px; width: 32px; height: 32px; text: "×"; size: 22px; flat: true; clicked => { root.action("dismiss"); } }
+            Rectangle { x: 16px; y: 54px; width: parent.width - 32px; height: 1px; background: #bbb; }
+            body := Rectangle { x: 16px; y: 62px; width: parent.width - 32px; height: parent.height - 118px;
+                if root.settings : ScrollView {
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout { spacing: 14px; alignment: start;
+                        HorizontalLayout { spacing: 6px; height: 191px;
+                            Card { width: (body.width - 22px) / 2; VerticalLayout { padding: 12px; spacing: 3px;
+                                Heading { text: "串口参数"; }
+                                HorizontalLayout { spacing: 7px;
+                                    VerticalLayout { spacing: 3px;
+                                        Label { text: "数据位"; } Pick { height: 28px; items: ["5","6","7","8"]; current: root.draft.bits; select(value,index) => { root.draft.bits = value; } }
+                                        Label { text: "校验"; } Pick { height: 28px; items: ["无","奇校验","偶校验"]; current: root.draft.parity; select(value,index) => { root.draft.parity = value; } }
+                                    }
+                                    VerticalLayout { spacing: 3px;
+                                        Label { text: "停止位"; } Pick { height: 28px; items: ["1","2"]; current: root.draft.stops; select(value,index) => { root.draft.stops = value; } }
+                                        Label { text: "流控"; } Pick { height: 28px; items: ["无","XON/XOFF","RTS/CTS"]; current: root.draft.flow; select(value,index) => { root.draft.flow = value; } }
+                                    }
+                                }
+                                Label { height: 40px; wrap: word-wrap; color: #888; text: "已列出跨平台串口后端的全部通用选项。具体组合以当前设备驱动支持情况为准。"; }
+                            } }
+                            Card { VerticalLayout { padding: 12px; spacing: 3px;
+                                Heading { text: "接收与显示"; }
+                                Label { text: "帧超时 (ms)"; height: 18px; }
+                                Edit { height: 28px; text: root.draft.timeout; edited(value) => { root.draft.timeout = value; } }
+                                Tick { text: "ANSI 颜色显示"; checked: root.draft.ansi; toggle(value) => { root.draft.ansi = value; } }
+                                Tick { text: "自动滚动"; checked: root.draft.scroll; toggle(value) => { root.draft.scroll = value; } }
+                            } }
+                        }
+                        Card { height: 297px; VerticalLayout { padding: 12px; spacing: 4px;
+                            Heading { text: "调试探针 / RTT"; }
+                            Tick { text: "扫描调试探针"; checked: root.draft.probes; toggle(value) => { root.draft.probes = value; } }
+                            Tick { text: "显示通用 FTDI/JTAG 适配器"; checked: root.draft.generic; enabled: root.draft.probes; toggle(value) => { root.draft.generic = value; } }
+                            Label { text: "J-Link SDK 路径"; height: 18px; }
+                            HorizontalLayout { height: 28px; spacing: 7px;
+                                Edit { placeholder: "留空自动查找"; text: root.draft.sdk; edited(value) => { root.draft.sdk = value; } horizontal-stretch: 1; }
+                                Btn { text: "选择目录"; clicked => { root.action("folder"); } }
+                                Btn { text: "选择动态库"; clicked => { root.action("library"); } }
+                                Btn { text: "自动查找"; clicked => { root.action("locate"); } }
+                            }
+                            Label { text: root.sdk; font-size: 12px; color: #666; height: 18px; }
+                            HorizontalLayout { height: 28px; spacing: 6px; alignment: start;
+                                Label { text: "目标芯片"; } Edit { width: 218px; text: root.draft.chip; edited(value) => { root.draft.chip = value; } }
+                                Label { text: "SWD 速度 (kHz)"; } Edit { width: 64px; text: root.draft.speed; edited(value) => { root.draft.speed = value; } }
+                            }
+                            Rectangle { background: #f5efdc; height: 82px; VerticalLayout { padding: 8px;
+                                Label { wrap: word-wrap; text: "J-Link 使用已安装的 SEGGER 官方驱动；其他探针使用 probe-rs。将 Target YAML 放入自定义 MCU 目录即可扩展目标。"; }
+                                HorizontalLayout { alignment: start; height: 28px; spacing: 6px;
+                                    Label { text: "已加载 \{root.targets} 个自定义目标"; }
+                                    Btn { text: "打开目录"; clicked => { root.action("targets"); } }
+                                    Btn { text: "重新加载"; clicked => { root.action("refresh"); } }
+                                }
+                            } }
+                        } }
+                        Card { height: 120px; VerticalLayout { spacing: 4px; padding: 12px;
+                            Heading { text: "数据存储"; }
+                            Label { text: "设置自动保存到 settings.json，扩展发送保存到 extended_send.json；通信日志按日期写入 logs 文件夹。"; }
+                            Label { text: root.directory; }
+                            HorizontalLayout { alignment: start; Btn { text: "打开配置目录"; clicked => { root.action("config"); } } }
+                        } }
+                    }
+                }
+                if root.custom : VerticalLayout { spacing: 4px;
+                    Label { text: "请输入波特率（1 – 10000000）"; }
+                    Edit { text <=> root.baud; height: 28px; accept(value) => { root.action("apply-baud"); } init => { self.focus(); } }
+                    Label { text: root.error == "" ? "自定义值会保存到最近使用列表，并显示在下拉选项中。" : root.error; color: root.error == "" ? #888 : #b42318; font-size: 12px; }
+                }
+                if root.about : ScrollView { horizontal-scrollbar-policy: always-off;
+                    VerticalLayout { spacing: 12px; alignment: start;
+                        HorizontalLayout { height: 122px; spacing: 18px;
+                            Rectangle { width: 70px; Image { y: 12px; height: 68px; source: @image-url("../../assets/icons/128x128.png"); } }
+                            VerticalLayout { padding-top: 8px; spacing: 3px;
+                                Label { text: "Z_COM  v\{root.version}"; font-size: 22px; color: #193e32; }
+                                Label { text: "便携式跨平台通信与 RTT 调试终端"; font-weight: 600; }
+                                Label { text: "绿色免安装     Windows / Linux     实例 \{root.instance}"; color: #586d63; }
+                                HorizontalLayout { alignment: start; height: 24px;
+                                    Label { text: "代码仓库"; color: #888; }
+                                    for label[index] in ["GitHub","Gitee","开源许可"] : Btn { text: label; flat: index < 2; ink: index < 2 ? #0078d4 : #222; clicked => { root.action(["github","gitee","license"][index]); } }
+                                }
+                            }
+                        }
+                        HorizontalLayout { height: 62px; spacing: 7px; Feature { title: "串口通信"; description: "运行时参数调整"; } Feature { title: "网络通信"; description: "TCP / UDP 双角色"; } }
+                        HorizontalLayout { height: 62px; spacing: 7px; Feature { title: "J-Link RTT"; description: "SEGGER 官方后端"; } Feature { title: "通用探针 RTT"; description: "probe-rs + 自定义目标"; } }
+                        Card { background: #edf5f1; height: 132px; VerticalLayout { padding: 12px;
+                            Heading { text: "运行信息"; }
+                            Label { text: "构建时间    " + root.build; }
+                            Label { text: "数据目录    " + root.directory; wrap: char-wrap; }
+                            Label { text: "数据保护    通信报文按日期自动写入日志，无需手动保存"; }
+                        } }
+                        Card { min-height: 61px; VerticalLayout { padding: 10px;
+                            Heading { text: "软件更新"; } Label { text: root.update-info; color: #597368; font-size: 12px; wrap: word-wrap; }
+                        } }
+                        AboutSlint {}
+                    }
+                }
+                if root.modal == "legal" : VerticalLayout { spacing: 6px;
+                    HorizontalLayout { height: 28px; alignment: start; for label[index] in ["Apache-2.0","NOTICE","第三方声明"] : Btn { text: label; clicked => { root.action(["license","notice","third"][index]); } } }
+                    TextEdit { text: root.legal; read-only: true; wrap: word-wrap; }
+                }
+            }
+            Rectangle { x: 16px; y: parent.height - 52px; height: 1px; width: parent.width - 32px; background: #bbb; }
+            HorizontalLayout { x: 16px; y: parent.height - 44px; height: 28px; width: parent.width - 32px; spacing: 7px;
+                Label { horizontal-stretch: 1; text: root.about ? "Copyright 2026 ZIKEER · Apache-2.0" : root.settings ? root.error : ""; color: root.settings ? #b42318 : #70877b; font-size: 11px; }
+                if root.about && root.update-action != "" : Btn { text: root.update-action; clicked => { root.action("update"); } }
+                if root.about : Btn { text: "检查更新"; enabled: !root.busy; clicked => { root.action("check"); } }
+                Btn { text: root.settings || root.custom ? "取消" : "关闭"; width: 72px; clicked => { root.action("dismiss"); } }
+                if root.settings || root.custom : Btn { text: "应用"; ink: white; fill: #4caf50; width: 72px; clicked => { root.action(root.settings ? "apply" : "apply-baud"); } }
+            }
+        }
+    }
+}

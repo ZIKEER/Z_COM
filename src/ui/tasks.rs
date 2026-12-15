@@ -32,7 +32,7 @@ pub(crate) struct Tasks {
 }
 
 impl Tasks {
-    pub fn new(context: eframe::egui::Context, transport: Arc<Mutex<TransportManager>>) -> Self {
+    pub fn new(context: super::Wake, transport: Arc<Mutex<TransportManager>>) -> Self {
         let (sender, commands) = crossbeam_channel::unbounded();
         let (responses, results) = crossbeam_channel::unbounded();
         std::thread::Builder::new()
@@ -116,7 +116,7 @@ impl Tasks {
                     if responses.send(result).is_err() {
                         break;
                     }
-                    context.request_repaint();
+                    context.notify();
                 }
             })
             .expect("无法创建后台任务线程");

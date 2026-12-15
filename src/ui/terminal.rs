@@ -1,4 +1,4 @@
-use eframe::egui::{text::LayoutJob, Color32, FontId, Stroke, TextFormat};
+use slint::Color;
 
 /// 接收区片段样式，颜色与原 WebView 版本的 CSS 保持一致。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,18 +42,18 @@ impl Style {
         !matches!(self, Self::Data)
     }
 
-    fn color(self) -> Color32 {
+    fn color(self) -> Color {
         match self {
-            Self::Timestamp => Color32::from_rgb(0x00, 0x8b, 0x8b),
-            Self::Arrow => Color32::from_rgb(0x1f, 0x6f, 0xeb),
-            Self::HexLabel => Color32::from_rgb(0xb1, 0x5c, 0x00),
-            Self::AsciiLabel | Self::Connected => Color32::from_rgb(0x18, 0x79, 0x4e),
-            Self::Data => Color32::from_rgb(0x20, 0x20, 0x20),
-            Self::EventMarker => Color32::from_rgb(0x6b, 0x72, 0x80),
-            Self::Disconnected | Self::Info => Color32::from_rgb(0x5f, 0x6b, 0x73),
-            Self::Error => Color32::from_rgb(0xb4, 0x23, 0x18),
-            Self::Warning => Color32::from_rgb(0xa1, 0x5c, 0x00),
-            Self::Peer => Color32::from_rgb(0x6f, 0x42, 0xc1),
+            Self::Timestamp => Color::from_rgb_u8(0x00, 0x8b, 0x8b),
+            Self::Arrow => Color::from_rgb_u8(0x1f, 0x6f, 0xeb),
+            Self::HexLabel => Color::from_rgb_u8(0xb1, 0x5c, 0x00),
+            Self::AsciiLabel | Self::Connected => Color::from_rgb_u8(0x18, 0x79, 0x4e),
+            Self::Data => Color::from_rgb_u8(0x20, 0x20, 0x20),
+            Self::EventMarker => Color::from_rgb_u8(0x6b, 0x72, 0x80),
+            Self::Disconnected | Self::Info => Color::from_rgb_u8(0x5f, 0x6b, 0x73),
+            Self::Error => Color::from_rgb_u8(0xb4, 0x23, 0x18),
+            Self::Warning => Color::from_rgb_u8(0xa1, 0x5c, 0x00),
+            Self::Peer => Color::from_rgb_u8(0x6f, 0x42, 0xc1),
         }
     }
 }
@@ -174,11 +174,13 @@ pub(crate) fn data_lines(
             .span(Style::Data, " ")
     };
     match mode {
-        "HEX" => vec![Line::default()
-            .span(Style::Timestamp, stamp)
-            .span(Style::Data, " ")
-            .spans_from(prefix(Style::HexLabel, "HEX:"))
-            .span(Style::Data, hex())],
+        "HEX" => vec![
+            Line::default()
+                .span(Style::Timestamp, stamp)
+                .span(Style::Data, " ")
+                .spans_from(prefix(Style::HexLabel, "HEX:"))
+                .span(Style::Data, hex()),
+        ],
         "MIXED" => {
             let mut lines = vec![
                 Line::default().span(Style::Timestamp, stamp),
@@ -245,73 +247,73 @@ fn split_lines(content: &str) -> Vec<String> {
 }
 
 pub(crate) fn layout(line: &Line, ansi: bool) -> LayoutJob {
-    layout_job(&line.spans, ansi, false)
+    layout_job(&line.spans, ansi)
 }
 
-/// 一行拆成两段排版：前缀（时间戳、箭头、标签或续行缩进）与正文（最后一个片段）。
-/// 正文单独按剩余宽度换行，使自动换行的续行对齐到正文列（悬挂缩进）。
+#[derive(Clone, Default)]
+pub struct TextFormat {
+    pub color: Color,
+    pub background: Color,
+    pub bold: bool,
+    pub underline: bool,
+}
+
+pub struct Section {
+    pub end: usize,
+    pub format: TextFormat,
+}
+
+#[derive(Default)]
+pub struct LayoutJob {
+    pub text: String,
+    pub sections: Vec<Section>,
+}
+
+impl LayoutJob {
+    fn append(&mut self, text: &str, format: TextFormat) {
+        self.text.push_str(text);
+        self.sections.push(Section {
+            end: self.text.len(),
+            format,
+        });
+    }
+}
+
 pub(crate) struct Parts {
     pub prefix: LayoutJob,
     pub body: LayoutJob,
-    /// 粗体叠加层，字形位置与 `prefix` / `body` 完全一致，仅粗体片段可见。
-    /// 等宽字体的粗体字宽不同会破坏对齐，因此以偏移重绘模拟原版的 font-weight。
-    pub prefix_bold: LayoutJob,
-    pub body_bold: LayoutJob,
 }
 
 pub(crate) fn layout_parts(line: &Line, ansi: bool) -> Parts {
-    let split = line.spans.len().saturating_sub(1);
-    let (prefix, body) = line.spans.split_at(split);
-    let mut parts = Parts {
-        prefix: layout_job(prefix, ansi, false),
-        body: layout_job(body, ansi, false),
-        prefix_bold: layout_job(prefix, ansi, true),
-        body_bold: layout_job(body, ansi, true),
-    };
-    // 终端式换行：排满整行再折行，避免长单词前出现孤立的 `[`
-    for job in [&mut parts.body, &mut parts.body_bold] {
-        job.wrap.break_anywhere = true;
+    let (prefix, body) = line.spans.split_at(line.spans.len().saturating_sub(1));
+    Parts {
+        prefix: layout_job(prefix, ansi),
+        body: layout_job(body, ansi),
     }
-    parts
 }
 
-fn layout_job(spans: &[(Style, String)], ansi: bool, overlay: bool) -> LayoutJob {
+fn layout_job(spans: &[(Style, String)], ansi: bool) -> LayoutJob {
     let mut job = LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
     for (style, text) in spans {
         let format = TextFormat {
-            font_id: FontId::monospace(12.5),
             color: style.color(),
-            line_height: Some(18.0),
+            bold: style.bold(),
             ..Default::default()
         };
-        let first = job.sections.len();
         if *style == Style::Data {
             append_ansi(&mut job, text, format, ansi);
         } else {
-            job.append(text, 0.0, format);
-        }
-        if overlay && !style.bold() {
-            for section in &mut job.sections[first..] {
-                section.format.color = Color32::TRANSPARENT;
-                section.format.background = Color32::TRANSPARENT;
-                section.format.underline = Stroke::NONE;
-            }
-        } else if overlay {
-            for section in &mut job.sections[first..] {
-                section.format.background = Color32::TRANSPARENT;
-            }
+            job.append(text, format);
         }
     }
     job
 }
-
 fn append_ansi(job: &mut LayoutJob, text: &str, base: TextFormat, ansi: bool) {
     let mut format = base.clone();
     let mut remaining = text;
     while let Some(position) = remaining.find('\u{1b}') {
         if position > 0 {
-            job.append(&remaining[..position], 0.0, format.clone());
+            job.append(&remaining[..position], format.clone());
         }
         remaining = &remaining[position + 1..];
         if let Some(sequence) = remaining.strip_prefix('[') {
@@ -323,10 +325,10 @@ fn append_ansi(job: &mut LayoutJob, text: &str, base: TextFormat, ansi: bool) {
                 continue;
             }
         }
-        job.append("␛", 0.0, format.clone());
+        job.append("␛", format.clone());
     }
     if !remaining.is_empty() {
-        job.append(remaining, 0.0, format);
+        job.append(remaining, format);
     }
 }
 
@@ -340,16 +342,16 @@ fn apply_sgr(parameters: &str, base: &TextFormat, format: &mut TextFormat) {
         let code = codes[index];
         match code {
             0 => *format = base.clone(),
-            1 => format.extra_letter_spacing = 0.3,
-            22 => format.extra_letter_spacing = 0.0,
-            4 => format.underline = Stroke::new(1.0_f32, format.color),
-            24 => format.underline = Stroke::NONE,
+            1 => format.bold = true,
+            22 => format.bold = base.bold,
+            4 => format.underline = true,
+            24 => format.underline = false,
             30..=37 => format.color = color(code - 30),
             90..=97 => format.color = color(code - 90 + 8),
             40..=47 => format.background = color(code - 40),
             100..=107 => format.background = color(code - 100 + 8),
             39 => format.color = base.color,
-            49 => format.background = Color32::TRANSPARENT,
+            49 => format.background = Color::default(),
             38 | 48 => {
                 let parsed = if codes.get(index + 1) == Some(&5) {
                     codes
@@ -362,7 +364,7 @@ fn apply_sgr(parameters: &str, base: &TextFormat, format: &mut TextFormat) {
                         .is_some_and(|values| values.iter().all(|value| *value <= 255))
                 {
                     Some((
-                        Color32::from_rgb(
+                        Color::from_rgb_u8(
                             codes[index + 2] as u8,
                             codes[index + 3] as u8,
                             codes[index + 4] as u8,
@@ -387,25 +389,26 @@ fn apply_sgr(parameters: &str, base: &TextFormat, format: &mut TextFormat) {
     }
 }
 
-fn color(index: u16) -> Color32 {
+fn color(index: u16) -> Color {
     let palette = [
         0x20252b, 0xc83f49, 0x3c884e, 0xa87500, 0x3569b8, 0x8a55a3, 0x147d86, 0xd9dde2, 0x6b7280,
         0xff6b74, 0x62b875, 0xe0b43c, 0x6495e5, 0xb981cf, 0x35aab5, 0xffffff,
     ];
     if index < 16 {
         let value = palette[index as usize];
-        return Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
+        return Color::from_rgb_u8((value >> 16) as u8, (value >> 8) as u8, value as u8);
     }
     if index < 232 {
         let levels = [0, 95, 135, 175, 215, 255];
         let value = index - 16;
-        return Color32::from_rgb(
+        return Color::from_rgb_u8(
             levels[(value / 36) as usize],
             levels[(value / 6 % 6) as usize],
             levels[(value % 6) as usize],
         );
     }
-    Color32::from_gray((8 + (index.min(255) - 232) * 10) as u8)
+    let gray = (8 + (index.min(255) - 232) * 10) as u8;
+    Color::from_rgb_u8(gray, gray, gray)
 }
 
 #[cfg(test)]
@@ -418,7 +421,7 @@ mod tests {
         assert_eq!(line.plain(), "hello");
         assert_eq!(
             layout(&line, true).sections[0].format.color,
-            Color32::from_rgb(1, 2, 3)
+            Color::from_rgb_u8(1, 2, 3)
         );
         assert_eq!(Line::data("bad\u{1b}[").plain(), "bad␛[");
     }
@@ -438,21 +441,35 @@ mod tests {
             lines[1].plain(),
             format!("{}[  0.001][a.c]␍␊", " ".repeat(24))
         );
-        assert!(lines[1]
-            .spans
-            .iter()
-            .all(|(style, _)| *style == Style::Data));
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .all(|(style, _)| *style == Style::Data)
+        );
     }
 
     #[test]
     fn prefix_and_body_split_matches_plain_text() {
-        let mut lines = data_lines("10:00:00.000", true, b"head
-next line", "ASCII", true);
+        let mut lines = data_lines(
+            "10:00:00.000",
+            true,
+            b"head
+next line",
+            "ASCII",
+            true,
+        );
         lines.push(event_line("10:00:00.000", "error", "boom"));
         for line in &lines {
             let parts = layout_parts(line, true);
-            assert_eq!(format!("{}{}", parts.prefix.text, parts.body.text), line.plain());
-            assert!(parts.body.wrap.break_anywhere);
+            assert_eq!(
+                format!("{}{}", parts.prefix.text, parts.body.text),
+                line.plain()
+            );
+            assert_eq!(
+                parts.body.sections.last().map(|span| span.end).unwrap_or(0),
+                parts.body.text.len()
+            );
         }
         assert_eq!(layout_parts(&lines[0], true).body.text, "head␊");
         assert_eq!(layout_parts(&lines[1], true).prefix.text, " ".repeat(24));

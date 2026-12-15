@@ -53,7 +53,7 @@ pub(crate) enum ScanData {
 pub(crate) type ScanResult = (Source, Result<ScanData, String>);
 
 pub(crate) fn start(
-    context: &eframe::egui::Context,
+    context: &crate::ui::Wake,
     config: &crate::models::AppConfig,
     directory: &Path,
 ) -> crossbeam_channel::Receiver<ScanResult> {
@@ -81,7 +81,7 @@ pub(crate) fn start(
                 let result = scan(source, &argument);
                 let _ = response.send((source, result));
                 drop(response);
-                context.request_repaint();
+                context.notify();
             })
         {
             let _ = sender.send((source, Err(format!("无法启动扫描任务：{error}"))));
