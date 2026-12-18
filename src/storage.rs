@@ -82,6 +82,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn send_crlf_is_persisted_and_defaults_to_false() {
+        let legacy: AppConfig = serde_json::from_str(r#"{"baudrate":"9600"}"#).unwrap();
+        assert_eq!(legacy.baudrate, "9600");
+        assert!(!legacy.send_crlf);
+
+        for send_crlf in [true, false] {
+            let config = AppConfig {
+                send_crlf,
+                ..legacy.clone()
+            };
+            let json = serde_json::to_string(&config).unwrap();
+            assert_eq!(serde_json::from_str::<AppConfig>(&json).unwrap(), config);
+        }
+    }
+
+    #[test]
     fn old_jlink_keys_are_accepted() {
         let json = r#"{"support_jlink":true,"rtt_chip":"nRF52840_xxAA","rtt_speed":4000}"#;
         let config: AppConfig = serde_json::from_str(json).unwrap();

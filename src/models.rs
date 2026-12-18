@@ -15,6 +15,7 @@ pub struct AppConfig {
     pub frame_timeout: u64,
     pub display_mode: String,
     pub send_mode: String,
+    pub send_crlf: bool,
     pub auto_scroll: bool,
     /// 自动发送间隔（毫秒），0 – u32::MAX
     pub auto_send_interval: u32,
@@ -61,6 +62,7 @@ impl Default for AppConfig {
             frame_timeout: 50,
             display_mode: "ASCII".into(),
             send_mode: "ASCII".into(),
+            send_crlf: false,
             auto_scroll: true,
             auto_send_interval: 1000,
             display_ansi: false,

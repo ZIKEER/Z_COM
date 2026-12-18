@@ -94,7 +94,6 @@ struct App {
     baud_error: String,
     logo: egui::TextureHandle,
     preview_mode: bool,
-    crlf: bool,
     auto_send: bool,
     next_auto: Instant,
     dirty: Option<Instant>,
@@ -221,7 +220,6 @@ impl App {
             status: "未连接".into(),
             settings_open: false,
             about_open: false,
-            crlf: false,
             auto_send: false,
             next_auto: Instant::now(),
             dirty: None,
@@ -1131,7 +1129,7 @@ impl App {
                     &[("ASCII", "ASCII"), ("HEX", "HEX")],
                     true,
                 );
-                check(ui, &mut self.crlf, "添加 CRLF");
+                check(ui, &mut self.config.send_crlf, "添加 CRLF");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     interval_edit(
                         ui,
@@ -1175,7 +1173,7 @@ impl App {
                 &self.send_text.clone(),
                 self.config.send_mode == "HEX",
                 false,
-                self.crlf,
+                self.config.send_crlf,
             );
         }
         ui.allocate_rect(area, egui::Sense::hover());
@@ -2337,7 +2335,7 @@ impl eframe::App for App {
                 &self.send_text.clone(),
                 self.config.send_mode == "HEX",
                 false,
-                self.crlf,
+                self.config.send_crlf,
             );
             self.next_auto =
                 Instant::now() + Duration::from_millis(self.config.auto_send_interval.into());
